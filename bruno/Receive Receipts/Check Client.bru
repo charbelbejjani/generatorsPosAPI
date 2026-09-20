@@ -1,0 +1,33 @@
+meta {
+  name: Check Client
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/api/receive-receipts/check-client?scheduleId=1&clientId=101
+  body: none
+  auth: bearer
+}
+
+params:query {
+  scheduleId: 1
+  clientId: 101
+}
+
+auth:bearer {
+  token: {{access_token}}
+}
+
+docs {
+  Checks whether a client has an active, printed, unpaid payment for the given schedule
+  (equivalent to receive_receips.php randomcheckrec).
+
+  Query params:
+  - scheduleId (required)
+  - clientId (required)
+
+  Response:
+  - { "valid": true, "client": { "clientId": 101, "clientName": "John Doe" } }
+  - { "valid": false }
+}

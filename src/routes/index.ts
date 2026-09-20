@@ -19,6 +19,7 @@ import printReceiptsRouter from './printReceipts';
 import allReceiptsRouter from './allReceipts';
 import reportsRouter from './reports';
 import userRightsRouter from './userRights';
+import receiveReceiptsRouter from './receiveReceipts';
 
 const router = Router();
 
@@ -41,5 +42,6 @@ router.use('/print-receipts', printReceiptsRouter);
 router.use('/all-receipts', allReceiptsRouter);
 router.use('/reports', reportsRouter);
 router.use('/user-rights', userRightsRouter);
+router.use('/receive-receipts', receiveReceiptsRouter);
 
 export default router;

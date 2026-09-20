@@ -1,0 +1,38 @@
+meta {
+  name: Save Received Receipts
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{baseUrl}}/api/receive-receipts/save
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{access_token}}
+}
+
+body:json {
+  {
+    "scheduleId": 1,
+    "clientIds": [101, 102],
+    "currency": 1
+  }
+}
+
+docs {
+  Marks the given clients' payments as paid for the given schedule
+  (equivalent to receive_receips.php ranndomsaveelect).
+
+  Fields:
+  - scheduleId (required)
+  - clientIds (required): array of client IDs collected in the UI
+  - currency (required): 1 = USD, 2 = LBP
+
+  Behavior:
+  - Updates payments_details SET pd_paid=1, pd_paid_ts=now(), pd_paid_userid=<current user>, pd_paid_currency=<currency>
+  - Only affects rows where pd_sch_id = scheduleId AND pd_active = 1 AND pd_print = 1
+  - Returns the number of updated records
+}
