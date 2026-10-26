@@ -11,6 +11,7 @@ export interface ScheduleEntity {
   kwCost: number | null;
   dollarRate: number | null;
   timestamp: Date | null;
+  current: boolean;
 }
 
 const mapToEntity = (s: ScheduleModel): ScheduleEntity => ({
@@ -23,7 +24,27 @@ const mapToEntity = (s: ScheduleModel): ScheduleEntity => ({
   kwCost: s.sch_kw_cost,
   dollarRate: s.sch_dollar_rate,
   timestamp: s.sch_ts,
+  current: Boolean(s.sch_current),
 });
+
+// Exactly one schedule must have sch_current = 1; otherwise callers get a clear error.
+export const getCurrent = async (): Promise<ScheduleEntity> => {
+  const rows = await prisma.tblschedule.findMany({ where: { sch_current: true } });
+  if (rows.length === 0) throw new Error('NO_CURRENT_SCHEDULE');
+  if (rows.length > 1) throw new Error('MULTIPLE_CURRENT_SCHEDULES');
+  return mapToEntity(rows[0]);
+};
+
+export const setCurrent = async (id: number | string): Promise<ScheduleEntity | null> => {
+  const schId = Number(id);
+  const found = await prisma.tblschedule.findUnique({ where: { sch_id: schId } });
+  if (!found) return null;
+  await prisma.$transaction([
+    prisma.tblschedule.updateMany({ where: { sch_current: true }, data: { sch_current: false } }),
+    prisma.tblschedule.update({ where: { sch_id: schId }, data: { sch_current: true } }),
+  ]);
+  return getById(schId);
+};
 
 export const getAll = async (): Promise<ScheduleEntity[]> => {
   const rows = await prisma.tblschedule.findMany({
@@ -63,17 +84,22 @@ export const create = async ({
   });
   if (existing) throw new Error('SCHEDULE_EXISTS');
 
-  const created = await prisma.tblschedule.create({
-    data: {
-      sch_month: month,
-      sch_year: year,
-      sch_desc: description,
-      sch_cost: cost,
-      sch_kw_cost: kwCost,
-      sch_dollar_rate: dollarRate,
-      sch_active: active,
-      sch_userid: userId,
-    },
+  // A new month always becomes the current one; all others are unset in the same transaction.
+  const created = await prisma.$transaction(async (tx) => {
+    await tx.tblschedule.updateMany({ where: { sch_current: true }, data: { sch_current: false } });
+    return tx.tblschedule.create({
+      data: {
+        sch_month: month,
+        sch_year: year,
+        sch_desc: description,
+        sch_cost: cost,
+        sch_kw_cost: kwCost,
+        sch_dollar_rate: dollarRate,
+        sch_active: active,
+        sch_userid: userId,
+        sch_current: true,
+      },
+    });
   });
   return getById(created.sch_id);
 };

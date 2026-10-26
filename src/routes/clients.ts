@@ -7,11 +7,13 @@ const router = Router();
 
 router.use(authenticate);
 
-router.get('/next-order-number', authorize(8, 'read'), clientsController.getNextOrderNumber);
-router.get('/', authorize(8, 'read'), clientsController.getAll);
-router.get('/:id', authorize(8, 'read'), clientsController.getById);
-router.post('/', authorize(8, 'add'), clientsController.create);
-router.put('/:id', authorize(8, 'edit'), clientsController.update);
-router.delete('/:id', authorize(8, 'delete'), clientsController.remove);
+const CLIENTS_PAGE_ID = 9;
+
+router.get('/next-order-number', authorize(CLIENTS_PAGE_ID, 'read'), clientsController.getNextOrderNumber);
+router.get('/', authorize(CLIENTS_PAGE_ID, 'read'), clientsController.getAll);
+router.get('/:id', authorize(CLIENTS_PAGE_ID, 'read'), clientsController.getById);
+router.post('/', authorize(CLIENTS_PAGE_ID, 'add'), clientsController.create);
+router.put('/:id', authorize(CLIENTS_PAGE_ID, 'edit'), clientsController.update);
+router.delete('/:id', authorize(CLIENTS_PAGE_ID, 'delete'), clientsController.remove);
 
 export default router;

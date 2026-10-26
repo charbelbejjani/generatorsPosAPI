@@ -47,17 +47,6 @@ export const bulkUpdateByZone = async (req: Request, res: Response): Promise<voi
   }
 };
 
-export const moveNewToOld = async (req: Request, res: Response): Promise<void> => {
-  try {
-    const userId = req.user!.userid;
-    const result = await aadadService.moveNewToOld(userId);
-    res.json(result);
-  } catch (error) {
-    console.error('Move new to old error:', error);
-    res.status(500).json({ error: 'OPERATION_FAILED', message: 'Failed to move readings' });
-  }
-};
-
 export const getStatistics = async (req: Request, res: Response): Promise<void> => {
   try {
     const zoneId = parseInt(req.params.zoneId, 10);

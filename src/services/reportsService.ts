@@ -10,9 +10,8 @@ export interface MonthlyScheduleRow {
   ampNum: number | null;
   pdAmt: number;
   dollarAmt: number;
-  paidCurrency: boolean | null;
+  paidCurrency: number | null; // 1 = USD, 2 = LBP
   isPaid: boolean;
-  previousRemainingAmt: number | null;
   zoneId: number | null;
   zoneZgId: number | null;
   zoneName: string | null;
@@ -24,7 +23,6 @@ export interface MonthlyScheduleSummary {
   totalPaidDollar: number;
   totalUnpaidLbp: number;
   totalUnpaidDollarEquiv: number;
-  totalPreviousRemaining: number;
 }
 
 export interface MonthlyScheduleResult {
@@ -35,44 +33,18 @@ export interface MonthlyScheduleResult {
 export const monthlyScheduleReport = async (
   schId: number,
   zoneGroupId?: number,
-  hasException?: number,  // 0 = no exception, 1 = has exception
-  beforeDate?: string,    // YYYY-MM-DD — clamp paid status to this date
-  beforeSchId?: number,   // lower bound for remaining-balance subquery (default 7 in legacy)
 ): Promise<MonthlyScheduleResult> => {
   const zoneFilter = zoneGroupId !== undefined
     ? Prisma.sql`AND zg.zg_id = ${zoneGroupId}`
     : Prisma.empty;
 
-  const exceptFilter = hasException !== undefined
-    ? Prisma.sql`AND p.pd_client_extra = ${hasException === 1}`
-    : Prisma.empty;
-
-  // Remaining-balance subquery: schedule lower bound
-  const beforeSchFilter = beforeSchId !== undefined
-    ? Prisma.sql`AND pd.pd_sch_id >= ${beforeSchId}`
-    : Prisma.sql`AND pd.pd_sch_id >= 7`;
-
-  // If beforeDate: exclude payments made after that date from the "remaining" total
-  const remainingBeforeDateFilter = beforeDate
-    ? Prisma.sql`AND (pd.pd_paid = 0 OR (pd.pd_paid = 1 AND DATE(pd.pd_paid_ts) > ${beforeDate}))`
-    : Prisma.empty;
-
-  // Conditional paid-status columns depending on beforeDate
-  const paidStatusSelect = beforeDate
-    ? Prisma.sql`
-        IF(p.pd_paid = 1 AND DATE(p.pd_paid_ts) <= ${beforeDate}, 1, 0) AS is_paid,
-        IF(DATE(p.pd_paid_ts) <= ${beforeDate}, p.pd_paid_currency, NULL) AS pd_paid_currency`
-    : Prisma.sql`
-        CAST(p.pd_paid AS UNSIGNED) AS is_paid,
-        p.pd_paid_currency`;
-
   const rows = await prisma.$queryRaw<any[]>(Prisma.sql`
     SELECT
       a.amp_num,
-      ${paidStatusSelect},
+      CAST(p.pd_paid AS UNSIGNED) AS is_paid,
+      p.pd_paid_currency,
       CONCAT_WS(' ', p.pd_client_first_name, p.pd_client_middle_name, p.pd_client_last_name) AS client_name,
       p.pd_amt,
-      remainingClients.allAmt AS previous_remaining_amt,
       p.pd_client_id AS client_id,
       a.amp_value,
       CONCAT_WS(' - ', s.sch_month, s.sch_year) AS schedule_label,
@@ -81,16 +53,6 @@ export const monthlyScheduleReport = async (
       z.zone_id,
       z.zone_zg_id
     FROM payments_details p
-    LEFT JOIN (
-      SELECT SUM(pd.pd_amt) AS allAmt, pd.pd_client_id AS clientId
-      FROM payments_details pd
-      WHERE pd.pd_active = 1
-        ${beforeSchFilter}
-        AND pd.pd_sch_id < ${schId}
-        ${remainingBeforeDateFilter}
-      GROUP BY pd.pd_client_id
-      HAVING SUM(pd.pd_amt) > 0
-    ) AS remainingClients ON remainingClients.clientId = p.pd_client_id
     INNER JOIN tblschedule s ON s.sch_id = p.pd_sch_id
     INNER JOIN amperage ap ON ap.amp_id = p.pd_client_pay_amp_id
     INNER JOIN amperage a ON a.amp_id = p.pd_client_amp_id
@@ -99,7 +61,6 @@ export const monthlyScheduleReport = async (
     WHERE p.pd_active = 1
       AND p.pd_sch_id = ${schId}
       ${zoneFilter}
-      ${exceptFilter}
     ORDER BY zg.zg_desc, z.zone_order, p.pd_client_order_num
   `);
 
@@ -110,9 +71,8 @@ export const monthlyScheduleReport = async (
     ampNum: r.amp_num != null ? Number(r.amp_num) : null,
     pdAmt: Number(r.pd_amt ?? 0),
     dollarAmt: Number(r.dollar_amt ?? 0),
-    paidCurrency: r.pd_paid_currency != null ? Boolean(Number(r.pd_paid_currency)) : null,
+    paidCurrency: r.pd_paid_currency != null ? Number(r.pd_paid_currency) : null,
     isPaid: Boolean(Number(r.is_paid ?? 0)),
-    previousRemainingAmt: r.previous_remaining_amt != null ? Number(r.previous_remaining_amt) : null,
     zoneId: r.zone_id != null ? Number(r.zone_id) : null,
     zoneZgId: r.zone_zg_id != null ? Number(r.zone_zg_id) : null,
     zoneName: r.zone_name ?? null,
@@ -124,12 +84,11 @@ export const monthlyScheduleReport = async (
     totalPaidDollar: 0,
     totalUnpaidLbp: 0,
     totalUnpaidDollarEquiv: 0,
-    totalPreviousRemaining: 0,
   };
 
   for (const row of mapped) {
     if (row.isPaid) {
-      if (row.paidCurrency === true) {
+      if (row.paidCurrency === 1) { // 1 = USD, 2 = LBP
         summary.totalPaidDollar += row.dollarAmt;
       } else {
         summary.totalPaidLbp += row.pdAmt;
@@ -137,9 +96,6 @@ export const monthlyScheduleReport = async (
     } else {
       summary.totalUnpaidLbp += row.pdAmt;
       summary.totalUnpaidDollarEquiv += row.dollarAmt;
-    }
-    if (row.previousRemainingAmt) {
-      summary.totalPreviousRemaining += row.previousRemainingAmt;
     }
   }
 
@@ -163,31 +119,14 @@ export interface CollectionResult {
 }
 
 /**
- * Matches collection_report.php.
- * Shows clients who have unpaid (or doubtful) balances from previous schedules,
- * where the payment timestamp falls in the month after the selected schedule.
+ * Shows loan or doubtful balances for the selected schedule.
  *
  * @param type  1 = Loans (تحصيل), 2 = Doubtful (ديون هالكة) — stored in pd_paid
  */
 export const collectionReport = async (
   schId: number,
   type: number,         // 1 or 2
-  schIdMin?: number,
-  hasException?: number,
-  beforeDate?: string,
 ): Promise<CollectionResult> => {
-  const minSchFilter = schIdMin !== undefined
-    ? Prisma.sql`AND p.pd_sch_id >= ${schIdMin}`
-    : Prisma.empty;
-
-  const exceptFilter = hasException !== undefined
-    ? Prisma.sql`AND p.pd_client_extra = ${hasException === 1}`
-    : Prisma.empty;
-
-  const beforeDateFilter = beforeDate
-    ? Prisma.sql`AND DATE(p.pd_paid_ts) <= ${beforeDate}`
-    : Prisma.empty;
-
   const rows = await prisma.$queryRaw<any[]>(Prisma.sql`
     SELECT
       CONCAT_WS(' ', p.pd_client_first_name, p.pd_client_middle_name, p.pd_client_last_name) AS client_name,
@@ -201,20 +140,9 @@ export const collectionReport = async (
     INNER JOIN zones z ON z.zone_id = p.pd_client_zone_id
     INNER JOIN zones_groups zg ON zg.zg_id = z.zone_zg_id
     WHERE
-      MONTH(p.pd_paid_ts) = MONTH(
-        (SELECT DATE(CONCAT(s.sch_year, '-', LPAD(s.sch_month, 2, '0'), '-01'))
-         FROM tblschedule s WHERE s.sch_id = ${schId}) + INTERVAL 1 MONTH
-      )
-      AND YEAR(p.pd_paid_ts) = YEAR(
-        (SELECT DATE(CONCAT(s.sch_year, '-', LPAD(s.sch_month, 2, '0'), '-01'))
-         FROM tblschedule s WHERE s.sch_id = ${schId}) + INTERVAL 1 MONTH
-      )
-      AND p.pd_active = 1
-      AND p.pd_sch_id < ${schId}
-      ${minSchFilter}
+      p.pd_active = 1
+      AND p.pd_sch_id = ${schId}
       AND p.pd_paid = ${type}
-      ${exceptFilter}
-      ${beforeDateFilter}
     GROUP BY p.pd_client_id
     HAVING SUM(p.pd_amt) > 0
     ORDER BY zg.zg_desc, z.zone_order, p.pd_client_order_num

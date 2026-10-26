@@ -66,6 +66,41 @@ export const authorize = (
   };
 };
 
+// Passes when the user's group has the required level on ANY of the given pages.
+// Used for shared reference data (zones, schedules...) read by several pages.
+export const authorizeAny = (pageIds: number[], requiredPermission = 'read') => {
+  return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      if (!req.user) {
+        res.status(401).json({ error: 'AUTHENTICATION_REQUIRED', message: 'Please authenticate first' });
+        return;
+      }
+
+      const permissionLevel = PERMISSION_LEVELS[requiredPermission.toUpperCase()];
+      if (!permissionLevel) {
+        res.status(500).json({ error: 'INVALID_PERMISSION_LEVEL', message: 'Invalid permission level specified' });
+        return;
+      }
+
+      const { group_id, permissions, pages } = req.user;
+
+      for (const pageId of pageIds) {
+        if (!pages.includes(pageId) || (permissions[pageId] ?? 0) < permissionLevel) continue;
+        if (await permissionsService.hasPermission(group_id, pageId, permissionLevel)) {
+          req.pageContext = { pageId, permission: requiredPermission, permissionLevel };
+          next();
+          return;
+        }
+      }
+
+      res.status(403).json({ error: 'INSUFFICIENT_PERMISSIONS', message: 'You do not have permission to perform this action' });
+    } catch (error) {
+      console.error('Authorization error:', error);
+      res.status(500).json({ error: 'AUTHORIZATION_FAILED', message: 'Failed to verify permissions' });
+    }
+  };
+};
+
 export const authorizeControl = (controlId: number) => {
   return (req: Request, res: Response, next: NextFunction): void => {
     try {

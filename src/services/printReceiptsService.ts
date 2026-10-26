@@ -9,6 +9,16 @@ export interface UnprintedReceipt {
   amp_value: number | null;
   pay_val: number | null;
   zone_name: string | null;
+  pd_serial: string | null;
+  printing_date: string | null;
+  pd_client_aadad: boolean | number | null;
+  pd_client_old_aadad: number | null;
+  pd_client_new_aadad: number | null;
+  pd_amp_fixed_amount: number;
+  sch_kw_cost: number | null;
+  pd_amp_min_kw_value: number | null;
+  pd_dollar_rate: number | null;
+  dollar_amt: number | null;
 }
 
 export interface ReceiptData {
@@ -42,7 +52,17 @@ export const getUnprinted = async (zoneGroupId?: number): Promise<UnprintedRecei
         pd.pd_amt AS cost,
         a.amp_value,
         ap.amp_value AS pay_val,
-        z.zone_name
+        z.zone_name,
+        pd.pd_serial,
+        DATE(pd.pd_print_ts) AS printing_date,
+        pd.pd_client_aadad,
+        pd.pd_client_old_aadad,
+        pd.pd_client_new_aadad,
+        CAST(COALESCE(pd.pd_amp_fixed_amount, 0) AS DOUBLE) AS pd_amp_fixed_amount,
+        s.sch_kw_cost,
+        pd.pd_amp_min_kw_value,
+        pd.pd_dollar_rate,
+        CAST(CEIL(pd.pd_amt / NULLIF(pd.pd_dollar_rate, 0)) AS DOUBLE) AS dollar_amt
       FROM payments_details pd
       INNER JOIN tblschedule s ON s.sch_id = pd.pd_sch_id
       INNER JOIN amperage ap ON ap.amp_id = pd.pd_client_pay_amp_id
@@ -69,7 +89,17 @@ export const getUnprinted = async (zoneGroupId?: number): Promise<UnprintedRecei
       pd.pd_amt AS cost,
       a.amp_value,
       ap.amp_value AS pay_val,
-      z.zone_name
+      z.zone_name,
+      pd.pd_serial,
+      DATE(pd.pd_print_ts) AS printing_date,
+      pd.pd_client_aadad,
+      pd.pd_client_old_aadad,
+      pd.pd_client_new_aadad,
+      CAST(COALESCE(pd.pd_amp_fixed_amount, 0) AS DOUBLE) AS pd_amp_fixed_amount,
+      s.sch_kw_cost,
+      pd.pd_amp_min_kw_value,
+      pd.pd_dollar_rate,
+      CAST(CEIL(pd.pd_amt / NULLIF(pd.pd_dollar_rate, 0)) AS DOUBLE) AS dollar_amt
     FROM payments_details pd
     INNER JOIN tblschedule s ON s.sch_id = pd.pd_sch_id
     INNER JOIN amperage ap ON ap.amp_id = pd.pd_client_pay_amp_id
@@ -89,10 +119,12 @@ export const getUnprinted = async (zoneGroupId?: number): Promise<UnprintedRecei
 
 export interface MarkPrintedResult {
   printed: number[];
+  serials: Record<number, string>;
 }
 
 export const markPrinted = async (pdIds: number[], userId: number): Promise<MarkPrintedResult> => {
   const printed: number[] = [];
+  const serials: Record<number, string> = {};
   const currentYear = new Date().getFullYear();
 
   for (const pdId of pdIds) {
@@ -132,9 +164,10 @@ export const markPrinted = async (pdIds: number[], userId: number): Promise<Mark
     });
 
     printed.push(pdId);
+    serials[pdId] = serial;
   }
 
-  return { printed };
+  return { printed, serials };
 };
 
 export const deleteReceipt = async (pdId: number): Promise<void> => {
@@ -170,9 +203,9 @@ export const getReceiptData = async (pdId: number): Promise<ReceiptData | null> 
       z.zone_name,
       pd.pd_serial,
       pd.pd_amp_min_kw_value,
-      CEIL(pd.pd_amt / pd.pd_dollar_rate) AS dollar_amt,
+      CAST(CEIL(pd.pd_amt / NULLIF(pd.pd_dollar_rate, 0)) AS DOUBLE) AS dollar_amt,
       pd.pd_dollar_rate,
-      COALESCE(pd.pd_amp_fixed_amount, 0) AS pd_amp_fixed_amount
+      CAST(COALESCE(pd.pd_amp_fixed_amount, 0) AS DOUBLE) AS pd_amp_fixed_amount
     FROM payments_details pd
     INNER JOIN tblschedule s ON s.sch_id = pd.pd_sch_id
     INNER JOIN amperage ap ON ap.amp_id = pd.pd_client_pay_amp_id

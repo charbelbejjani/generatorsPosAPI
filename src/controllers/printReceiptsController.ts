@@ -38,6 +38,7 @@ export const markPrinted = async (req: Request, res: Response): Promise<void> =>
     res.json({
       message: 'Receipts marked as printed successfully',
       printed: result.printed,
+      serials: result.serials,
     });
   } catch (error) {
     console.error('Mark printed error:', error);

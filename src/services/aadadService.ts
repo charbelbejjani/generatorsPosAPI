@@ -22,11 +22,6 @@ export interface ZoneStatistics {
   maxConsumption: number;
 }
 
-export interface MoveResult {
-  success: boolean;
-  updatedCount: number;
-}
-
 const mapToReading = (c: {
   client_id: number;
   client_first_name: string | null;
@@ -76,14 +71,6 @@ export const bulkUpdateByZone = async (
       });
     }
     return true;
-  });
-};
-
-export const moveNewToOld = async (userId: number): Promise<MoveResult> => {
-  return prisma.$transaction(async (tx) => {
-    await tx.$executeRaw`UPDATE clients SET old_addad = new_addad, client_userid = ${userId} WHERE client_active = 1`;
-    const result = await tx.clients.count({ where: { client_active: true } });
-    return { success: true, updatedCount: result };
   });
 };
 

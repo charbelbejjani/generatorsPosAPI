@@ -12,6 +12,34 @@ export const getAll = async (req: Request, res: Response): Promise<void> => {
   }
 };
 
+export const getCurrent = async (req: Request, res: Response): Promise<void> => {
+  try {
+    res.json(await schedulesService.getCurrent());
+  } catch (error) {
+    const err = error as Error;
+    if (err.message === 'NO_CURRENT_SCHEDULE' || err.message === 'MULTIPLE_CURRENT_SCHEDULES') {
+      res.status(409).json({ error: err.message, message: 'There must be exactly one current schedule' });
+      return;
+    }
+    console.error('Get current schedule error:', error);
+    res.status(500).json({ error: 'FETCH_FAILED', message: 'Failed to fetch current schedule' });
+  }
+};
+
+export const setCurrent = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const schedule = await schedulesService.setCurrent(req.params.id);
+    if (!schedule) {
+      res.status(404).json({ error: 'NOT_FOUND', message: 'Schedule not found' });
+      return;
+    }
+    res.json(schedule);
+  } catch (error) {
+    console.error('Set current schedule error:', error);
+    res.status(500).json({ error: 'UPDATE_FAILED', message: 'Failed to set current schedule' });
+  }
+};
+
 export const getById = async (req: Request, res: Response): Promise<void> => {
   try {
     const schedule = await schedulesService.getById(req.params.id);

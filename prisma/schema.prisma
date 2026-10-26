@@ -54,6 +54,7 @@ model clients {
   amperage_clients_client_pay_amp_idToamperage amperage?          @relation("clients_client_pay_amp_idToamperage", fields: [client_pay_amp_id], references: [amp_id], onDelete: NoAction, onUpdate: NoAction, map: "clients_ibfk_3")
   exceptions                                   exceptions?        @relation(fields: [client_excep_flg], references: [exp_id], onDelete: NoAction, onUpdate: NoAction, map: "clients_ibfk_4")
   payments_details                             payments_details[]
+  client_schedule_aadad                        client_schedule_aadad[]
 
   @@index([client_amp_id], map: "client_amp_id")
   @@index([client_excep_flg], map: "client_excep_flg")
@@ -138,7 +139,10 @@ model payments_details {
   pd_client_aadad                                          Boolean?
   pd_amp_min_kw_value                                      Int?
   pd_dollar_rate                                           Int?
-  pd_paid_currency                                         Boolean?
+  pd_paid_currency                                         Int?         @db.TinyInt
+  pd_collected_emp_user_id                                 Int?
+  pd_emp_collected                                         Boolean      @default(false)
+  pd_collected_emp_ts                                      DateTime?    @db.Timestamp(0)
   pd_amp_fixed_amount                                      Int?
   zones                                                    zones?       @relation(fields: [pd_client_zone_id], references: [zone_id], onDelete: NoAction, onUpdate: NoAction, map: "clients_ibfk_11")
   amperage_payments_details_pd_client_amp_idToamperage     amperage?    @relation("payments_details_pd_client_amp_idToamperage", fields: [pd_client_amp_id], references: [amp_id], onDelete: NoAction, onUpdate: NoAction, map: "clients_ibfk_21")
@@ -153,6 +157,7 @@ model payments_details {
   @@index([pd_client_excep_flg], map: "clients_ibfk_41")
   @@index([pd_client_id], map: "pd_p_id")
   @@index([pd_sch_id], map: "pd_sch_id")
+  @@index([pd_sch_id, pd_emp_collected, pd_paid, pd_collected_emp_user_id], map: "idx_pd_emp_collection")
 }
 
 /// This model or at least one of its fields has comments in the database, and requires an additional setup for migrations: Read more: https://pris.ly/d/database-comments
@@ -257,7 +262,9 @@ model tblschedule {
   sch_cost         Int?
   sch_kw_cost      Int?
   sch_dollar_rate  Int?
+  sch_current      Boolean?           @default(false)
   payments_details payments_details[]
+  client_schedule_aadad client_schedule_aadad[]
 }
 
 /// This model or at least one of its fields has comments in the database, and requires an additional setup for migrations: Read more: https://pris.ly/d/database-comments
@@ -359,4 +366,20 @@ model zones_groups {
   zg_ts     DateTime? @default(now()) @db.Timestamp(0)
   zg_userid Int?
   zones     zones[]
+}
+
+model client_schedule_aadad {
+  csa_client_id   Int
+  csa_sch_id      Int
+  csa_old         Int?
+  csa_new         Int?
+  csa_entry_ts    DateTime?   @db.Timestamp(0)
+  csa_user_id     Int?
+  csa_approved    Boolean     @default(false)
+  csa_approved_ts DateTime?   @db.Timestamp(0)
+  clients         clients     @relation(fields: [csa_client_id], references: [client_id], onDelete: Cascade, map: "client_schedule_aadad_ibfk_1")
+  tblschedule     tblschedule @relation(fields: [csa_sch_id], references: [sch_id], onDelete: Cascade, map: "client_schedule_aadad_ibfk_2")
+
+  @@id([csa_client_id, csa_sch_id])
+  @@index([csa_sch_id], map: "csa_sch_id")
 }

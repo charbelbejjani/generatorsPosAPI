@@ -20,6 +20,7 @@ import allReceiptsRouter from './allReceipts';
 import reportsRouter from './reports';
 import userRightsRouter from './userRights';
 import receiveReceiptsRouter from './receiveReceipts';
+import employeePaymentsRouter from './employeePayments';
 
 const router = Router();
 
@@ -43,5 +44,6 @@ router.use('/all-receipts', allReceiptsRouter);
 router.use('/reports', reportsRouter);
 router.use('/user-rights', userRightsRouter);
 router.use('/receive-receipts', receiveReceiptsRouter);
+router.use('/employee-payments', employeePaymentsRouter);
 
 export default router;

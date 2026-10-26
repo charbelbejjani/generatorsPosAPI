@@ -24,6 +24,7 @@ export const checkClient = async (
       AND pd.pd_paid = 0
       AND pd.pd_print = 1
       AND pd.pd_active = 1
+      AND pd.pd_emp_collected = 0
     LIMIT 1
   `);
 
@@ -52,6 +53,7 @@ export const saveReceived = async (
       AND pd_sch_id = ${scheduleId}
       AND pd_active = 1
       AND pd_print = 1
+      AND pd_emp_collected = 0
   `);
 
   return { updated };
