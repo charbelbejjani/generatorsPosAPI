@@ -1,0 +1,16 @@
+node_modules
+dist
+.env
+.env.*
+.git
+.gitignore
+.vscode
+npm-debug.log*
+
+bruno
+bruno-collection.json
+bruno-collection.txt
+docs
+AUTH_GUIDE.md
+BRUNO_GUIDE.md
+README.md

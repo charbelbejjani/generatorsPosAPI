@@ -15,4 +15,7 @@ app.use('/api', routes);
 
 app.get('/', (_req, res) => res.json({ ok: true, message: 'API running' }));
 
+// Liveness probe for container orchestrators (e.g. Cloud Run) — no auth, no DB dependency.
+app.get('/healthz', (_req, res) => res.status(200).json({ status: 'ok' }));
+
 app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
