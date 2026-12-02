@@ -67,4 +67,4 @@ jobs:
       - name: Smoke test
         run: |
           curl --fail --silent --show-error --retry 10 --retry-all-errors \
-            --retry-delay 3 --max-time 10 "${{ steps.deploy.outputs.url }}/healthz"
+            --retry-delay 3 --max-time 10 "${{ steps.deploy.outputs.url }}/health"

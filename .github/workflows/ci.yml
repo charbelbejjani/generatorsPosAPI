@@ -34,6 +34,6 @@ jobs:
           trap 'docker logs pos-api-ci; docker rm -f pos-api-ci > /dev/null' EXIT
           status=$(curl --fail --silent --show-error --retry 20 --retry-all-errors \
             --retry-delay 1 --max-time 2 -o health.json -w '%{http_code}' \
-            http://127.0.0.1:8080/healthz)
+            http://127.0.0.1:8080/health)
           test "$status" = 200
           node -e "const health = require('./health.json'); if (health.status !== 'ok') process.exit(1);"
