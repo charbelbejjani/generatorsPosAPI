@@ -235,7 +235,7 @@ Ordered so that **CI (build pipeline) comes first** — it needs no GCP account 
 | 1 | Backend code prep: `Dockerfile`, `.dockerignore`, `/healthz` | 🤖 [ME] | ✅ Done |
 | 2 | CI only (build + typecheck, no deploy) for both repos | 🤖 [ME] | 🟨 In progress — both CI workflows pass |
 | 3 | GCP project & infra bootstrap (billing, APIs, Cloud SQL, Secret Manager, WIF) | 🧑 [YOU] + 🤖 [ME] | 🟨 In progress |
-| 4 | CD: backend → Cloud Run staging | 🤖 [ME] | ⬜ Not started |
+| 4 | CD: backend → Cloud Run staging | 🤖 [ME] | 🟨 In progress |
 | 5 | CD: backend → Cloud Run production (manual-approval gate) | 🤖 [ME] | ⬜ Not started |
 | 6 | Frontend hosting (Firebase, 2 sites, rewrites) | 🤖 [ME] + 🧑 [YOU] (Blaze plan) | ⬜ Not started |
 | 7 | Domain & DNS | 🧑 [YOU] + 🤖 [ME] | ⬜ Not started |
@@ -317,8 +317,9 @@ curl http://localhost:8080/healthz
 | 6. Secret Manager: `db-url-staging`, `db-url-prod`, `jwt-secret-staging`, `jwt-secret-prod` | ✅ Done (user-confirmed; values never shared). DB URLs use the Cloud SQL socket format `?socket=/cloudsql/bejjanypos:europe-west1:pos-mysql-1`. |
 | 7. Workload Identity Federation | ✅ Done. Pool `github-pool`, provider `github-provider`, trusting only `charbelbejjani/generatorsPosAPI`. |
 | 8. Service accounts | ✅ Done. `gh-deploy-staging` (usable from branch `develop` only) and `gh-deploy-prod` (branch `main` only), with `run.developer` (project-wide for now), `artifactregistry.writer` on `pos-images`, and `serviceAccountUser` on its own runtime account. Runtime accounts `pos-api-staging-run` / `pos-api-prod-run` read only their own secrets and have `cloudsql.client`. |
-| 9. GitHub environments/secrets (`staging`, `production` with required reviewer; `WIF_SERVICE_ACCOUNT` per environment; `WIF_PROVIDER` repo secret) | ⬜ Next |
-| Throwaway WIF check workflow (`gcloud projects describe`) | ⬜ |
+| 9. GitHub environments/secrets (`staging`, `production` with required reviewer; `WIF_SERVICE_ACCOUNT` per environment; `WIF_PROVIDER` repo secret) | ✅ Done (user-confirmed) |
+| WIF check workflow | ✅ Passed for staging: [run](https://github.com/charbelbejjani/generatorsPosAPI/actions/runs/46965876239). The temporary workflow was removed; the staging deploy workflow now exercises the same login. Prod account not yet tested (needs push to `main` + reviewer approval; verify in Phase 5). |
+| Remaining for Phase 3 | ⬜ Load existing data into `pos_staging` / `pos_prod` (step 5e), and confirm Cloud SQL is reachable via Cloud SQL Auth Proxy from a local test. |
 
 Notes for resuming:
 - A first instance was created by mistake in `europe-west10` (Berlin, about 50% pricier) and deleted; confirm in the console that only `pos-mysql-1` remains.
@@ -343,9 +344,13 @@ Notes for resuming:
 ---
 
 ### Phase 4 — CD: backend → Cloud Run (staging)
-**Status:** ⬜ Not started
+**Status:** 🟨 In progress (workflow written, not yet run)
 **Goal:** Push-to-`develop` automatically ships a working API to staging.
-**Prerequisites:** Phases 1–3 done.
+**Prerequisites:** Phases 1–3 done (the data load into `pos_staging` can finish in parallel).
+
+> Implemented in `.github/workflows/deploy-staging.yml`: reuses `ci.yml` (now also `workflow_call`), then builds and pushes the image tagged with the commit SHA, deploys `pos-api-staging` (runtime account `pos-api-staging-run`, secrets from Secret Manager, Cloud SQL attached, 0–2 instances) and curls `/healthz`. The temporary `wif-check.yml` was removed. The `migrate` job is intentionally skipped: schema changes are manual SQL applied by an admin (the app's DB users can't run DDL and there is no `prisma/migrations` folder).
+> **First-run expectation:** the new service is private, so the smoke test returns 403 on the first run. The deploy account can't change public access (`run.developer` lacks `run.services.setIamPolicy`); an owner must run once: `gcloud run services add-iam-policy-binding pos-api-staging --region=europe-west1 --member=allUsers --role=roles/run.invoker`, then re-run the failed job.
+> `CLIENT_ORIGIN` is not set for staging, so CORS defaults to `*` until the frontend domain is known.
 
 **Steps:**
 1. Extend (or add) `generatorsPosAPI/.github/workflows/deploy.yml`, triggered on push to `develop`:
