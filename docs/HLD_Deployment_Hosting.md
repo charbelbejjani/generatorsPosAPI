@@ -1,7 +1,7 @@
 # HLD – Build, Containerization, CI/CD & Hosting (GCP)
 
 Scope: backend (`generatorsPosAPI`) + frontend (`generatorsPos`).
-Status: Phases 1–2 complete (CI passes in both repos; the deliberate-failure test and branch protection are not yet verified). Phase 3 is nearly complete (staging data load in progress). Phase 4 is in progress: the staging deploy workflow has run and the service is deployed; the final smoke-test pass is pending.
+Status: Phases 1, 2 and 4 are complete (CI passes in both repos, the deliberate-failure test and branch protection are not yet verified; staging deploy and smoke test pass). Phase 3 is nearly complete (staging data load in progress). Next: Phase 5 (production deploy) and Phase 6 (frontend hosting).
 
 **Legend – who does what**
 - 🧑 **[YOU]** = manual, one-time action in the GCP Console / billing / registrar (things an assistant cannot or should not do on your behalf: paying, owning accounts, clicking consent screens).
@@ -346,14 +346,14 @@ Notes for resuming:
 ---
 
 ### Phase 4 — CD: backend → Cloud Run (staging)
-**Status:** 🟨 In progress (workflow merged to `develop` and run; service `pos-api-staging` is deployed, smoke test not yet green)
+**Status:** ✅ Done. A push to `develop` builds, deploys `pos-api-staging` and passes the `/health` smoke test: [run #3](https://github.com/charbelbejjani/generatorsPosAPI/actions/runs/46974878494) (the staging database schema and data are loaded separately, see Phase 3).
 **Goal:** Push-to-`develop` automatically ships a working API to staging.
 **Prerequisites:** Phases 1–3 done (the data load into `pos_staging` can finish in parallel).
 
 > Implemented in `.github/workflows/deploy-staging.yml`: reuses `ci.yml` (now also `workflow_call`), then builds and pushes the image tagged with the commit SHA (and `staging-latest`; provenance record disabled so each push creates one image instead of three registry entries), deploys `pos-api-staging` (runtime account `pos-api-staging-run`, secrets from Secret Manager, Cloud SQL attached, 0–2 instances) and curls `/health`. The temporary `wif-check.yml` was removed. The `migrate` job is intentionally skipped: schema changes are manual SQL applied by an admin (the app's DB users can't run DDL and there is no `prisma/migrations` folder).
 > **Lesson learned:** the health path was first `/healthz`, which Cloud Run reserves (paths ending in "z"): the smoke test got a Google 404 before reaching the container. Renamed to `/health` (PR #4).
-> **Make the service public (one-time, owner):** the deploy account can't change public access (`run.developer` lacks `run.services.setIamPolicy`), so until this is run the smoke test returns 403: `gcloud run services add-iam-policy-binding pos-api-staging --region=europe-west1 --member=allUsers --role=roles/run.invoker`, then re-run the failed job. Status: to be confirmed.
-> **Open PR:** `ci/image-tags` (adds the `staging-latest` tag and `provenance: false`), to be merged into `develop`.
+> **Make the service public (one-time, owner):** the deploy account can't change public access (`run.developer` lacks `run.services.setIamPolicy`), so until this is run the smoke test returns 403: `gcloud run services add-iam-policy-binding pos-api-staging --region=europe-west1 --member=allUsers --role=roles/run.invoker`. Done for staging. The same one-time step will be needed for `pos-api-prod` in Phase 5.
+> **Merged:** `ci/image-tags` (adds the `staging-latest` tag and `provenance: false`) is in `develop`.
 > `CLIENT_ORIGIN` is not set for staging, so CORS defaults to `*` until the frontend domain is known.
 > Branch flow in use: feature branch → PR into `develop` (deploys staging). `develop` was aligned with `main` after PR #1.
 
