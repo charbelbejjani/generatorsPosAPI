@@ -1,0 +1,70 @@
+name: Deploy staging
+
+on:
+  push:
+    branches: [develop]
+
+concurrency:
+  group: deploy-staging
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  deploy:
+    needs: ci
+    runs-on: ubuntu-latest
+    environment: staging
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      PROJECT_ID: bejjanypos
+      REGION: europe-west1
+      SERVICE: pos-api-staging
+      IMAGE: europe-west1-docker.pkg.dev/bejjanypos/pos-images/api
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: auth
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.WIF_PROVIDER }}
+          service_account: ${{ secrets.WIF_SERVICE_ACCOUNT }}
+          token_format: access_token
+
+      - uses: docker/login-action@v3
+        with:
+          registry: europe-west1-docker.pkg.dev
+          username: oauth2accesstoken
+          password: ${{ steps.auth.outputs.access_token }}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ env.IMAGE }}:${{ github.sha }}
+
+      - id: deploy
+        uses: google-github-actions/deploy-cloudrun@v2
+        with:
+          service: ${{ env.SERVICE }}
+          region: ${{ env.REGION }}
+          image: ${{ env.IMAGE }}:${{ github.sha }}
+          secrets: |
+            DATABASE_URL=db-url-staging:latest
+            JWT_SECRET=jwt-secret-staging:latest
+          flags: >-
+            --service-account=pos-api-staging-run@bejjanypos.iam.gserviceaccount.com
+            --add-cloudsql-instances=bejjanypos:europe-west1:pos-mysql-1
+            --min-instances=0
+            --max-instances=2
+
+      - name: Smoke test
+        run: |
+          curl --fail --silent --show-error --retry 10 --retry-all-errors \
+            --retry-delay 3 --max-time 10 "${{ steps.deploy.outputs.url }}/healthz"

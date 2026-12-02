@@ -1,7 +1,7 @@
 # HLD – Build, Containerization, CI/CD & Hosting (GCP)
 
 Scope: backend (`generatorsPosAPI`) + frontend (`generatorsPos`).
-Status: Phases 1–2 are in progress. No cloud infrastructure has been deployed.
+Status: Phase 1 is complete. Both Phase 2 CI workflows pass; the negative test and branch protection are not yet verified. Phase 3 is in progress.
 
 **Legend – who does what**
 - 🧑 **[YOU]** = manual, one-time action in the GCP Console / billing / registrar (things an assistant cannot or should not do on your behalf: paying, owning accounts, clicking consent screens).
@@ -13,7 +13,7 @@ Decisions already made with you:
 | Budget | Low (~$5–15/mo target; flagged where this is tight) |
 | Environments | Staging + Production |
 | Database | Cloud SQL (managed MySQL) |
-| GCP project | Not created yet |
+| GCP project | Created, with billing linked |
 | Domain registrar | No preference — recommend one |
 
 ---
@@ -232,10 +232,10 @@ Ordered so that **CI (build pipeline) comes first** — it needs no GCP account 
 
 | Phase | What | Who | Status |
 |---|---|---|---|
-| 1 | Backend code prep: `Dockerfile`, `.dockerignore`, `/healthz` | 🤖 [ME] | 🟨 In progress |
-| 2 | CI only (build + typecheck, no deploy) for both repos | 🤖 [ME] | 🟨 In progress |
-| 3 | GCP project & infra bootstrap (billing, APIs, Cloud SQL, Secret Manager, WIF) | 🧑 [YOU] + 🤖 [ME] | ⬜ Not started |
-| 4 | CD: backend → Cloud Run staging | 🤖 [ME] | ⬜ Not started |
+| 1 | Backend code prep: `Dockerfile`, `.dockerignore`, `/healthz` | 🤖 [ME] | ✅ Done |
+| 2 | CI only (build + typecheck, no deploy) for both repos | 🤖 [ME] | 🟨 In progress — both CI workflows pass |
+| 3 | GCP project & infra bootstrap (billing, APIs, Cloud SQL, Secret Manager, WIF) | 🧑 [YOU] + 🤖 [ME] | 🟨 In progress |
+| 4 | CD: backend → Cloud Run staging | 🤖 [ME] | 🟨 In progress |
 | 5 | CD: backend → Cloud Run production (manual-approval gate) | 🤖 [ME] | ⬜ Not started |
 | 6 | Frontend hosting (Firebase, 2 sites, rewrites) | 🤖 [ME] + 🧑 [YOU] (Blaze plan) | ⬜ Not started |
 | 7 | Domain & DNS | 🧑 [YOU] + 🤖 [ME] | ⬜ Not started |
@@ -246,11 +246,11 @@ Update the Status column (⬜ Not started / 🟨 In progress / ✅ Done) as phas
 ---
 
 ### Phase 1 — Backend code prep (Dockerfile, healthz)
-**Status:** 🟨 In progress
+**Status:** ✅ Done
 **Goal:** Make the API buildable/runnable as a container, independent of any cloud account.
 **Prerequisites:** None — can start immediately.
 
-> Implemented: `Dockerfile`, `.dockerignore`, and `GET /healthz` (in `src/index.ts`) added. TypeScript build (`npm run build`) and a local `node dist/index.js` run were verified — `/healthz` returns `200 {"status":"ok"}`. The Docker build and container smoke test still need to pass, either locally or in the backend CI workflow.
+> Implemented: `Dockerfile`, `.dockerignore`, and `GET /healthz` (in `src/index.ts`) added. The Docker image build and container liveness check passed in [backend CI](https://github.com/charbelbejjani/generatorsPosAPI/actions/runs/46739178665).
 
 **Steps:**
 1. Add `Dockerfile` at the repo root (`generatorsPosAPI/Dockerfile`), multi-stage as described in §3.1:
@@ -278,6 +278,8 @@ curl http://localhost:8080/healthz
 **Goal:** Catch build/type errors on every PR with zero cloud dependency — the cheapest, fastest win and a prerequisite for trusting later CD stages.
 **Prerequisites:** Phase 1 implementation available. Its container build and liveness check can be verified by this workflow.
 
+> Both PR workflows passed: [backend CI](https://github.com/charbelbejjani/generatorsPosAPI/actions/runs/46739178665) and [frontend CI](https://github.com/charbelbejjani/generatorsPos/actions/runs/46737345358). The deliberate type-error check and required branch-protection checks have not been verified.
+
 **Steps:**
 1. `generatorsPosAPI/.github/workflows/ci.yml`:
    - Trigger: `pull_request` (and optionally `push` to `develop`/`main` for visibility).
@@ -294,9 +296,37 @@ curl http://localhost:8080/healthz
 ---
 
 ### Phase 3 — GCP project & infra bootstrap
-**Status:** ⬜ Not started
+**Status:** 🟨 In progress
 **Goal:** Stand up the cloud resources that Phases 4–7 deploy into.
-**Prerequisites:** Open items from §10 confirmed (region, 1-project-vs-per-env). Phase 1–2 can finish independently while waiting on this.
+**Prerequisites:** Region and project layout confirmed; remaining Phase 2 verification is independent.
+
+> User confirmed: project created, billing linked, monthly budget alert saved, Cloud Run, Cloud SQL Admin, Artifact Registry, Secret Manager, IAM, IAM Service Account Credentials, and Security Token Service APIs enabled, and the `pos-images` Artifact Registry repository created. Region: `europe-west1`. One project and one shared Cloud SQL instance for staging and production were selected.
+
+**Progress checkpoint (where we stopped):**
+| Step | State |
+|---|---|
+| 1. Project + billing | ✅ Done (project ID `bejjanypos`) |
+| 2. Budget alert ($15/month, alerts only, no spending cap) | ✅ Done |
+| 3. APIs enabled | ✅ Done |
+| 4. Artifact Registry repo `pos-images` (`europe-west1`) | ✅ Done |
+| 5a. Cloud SQL instance | ✅ Created: `pos-mysql-1`, connection name `bejjanypos:europe-west1:pos-mysql-1`. Shared core 1 vCPU, 10 GB SSD, single zone, estimate ≈ $0.01/hour. |
+| 5b. Databases `pos_staging`, `pos_prod` | ✅ Done (empty, no schema loaded yet) |
+| 5c. DB users `pos_staging_user`, `pos_prod_user` + per-database grants | ✅ Done. Both users hold only `SELECT, INSERT, UPDATE, DELETE` on their own database (grants verified with `SHOW GRANTS`). |
+| 5d. Temporary admin user `pos_admin` | 🟨 Exists (has `cloudsqlsuperuser`). Used for Cloud SQL Studio; delete it, or keep it for schema loading, once the schema is in place. |
+| 5e. Schema loading and migrations | ⬜ Deferred by user. Needs a decision before Phase 4: one-time dump/import vs Prisma baseline migrations. The runtime users can't create tables, and the repo has no `prisma/migrations` folder. |
+| 6. Secret Manager: `db-url-staging`, `db-url-prod`, `jwt-secret-staging`, `jwt-secret-prod` | ✅ Done (user-confirmed; values never shared). DB URLs use the Cloud SQL socket format `?socket=/cloudsql/bejjanypos:europe-west1:pos-mysql-1`. |
+| 7. Workload Identity Federation | ✅ Done. Pool `github-pool`, provider `github-provider`, trusting only `charbelbejjani/generatorsPosAPI`. |
+| 8. Service accounts | ✅ Done. `gh-deploy-staging` (usable from branch `develop` only) and `gh-deploy-prod` (branch `main` only), with `run.developer` (project-wide for now), `artifactregistry.writer` on `pos-images`, and `serviceAccountUser` on its own runtime account. Runtime accounts `pos-api-staging-run` / `pos-api-prod-run` read only their own secrets and have `cloudsql.client`. |
+| 9. GitHub environments/secrets (`staging`, `production` with required reviewer; `WIF_SERVICE_ACCOUNT` per environment; `WIF_PROVIDER` repo secret) | ✅ Done (user-confirmed) |
+| WIF check workflow | ✅ Passed for staging: [run](https://github.com/charbelbejjani/generatorsPosAPI/actions/runs/46965876239). The temporary workflow was removed; the staging deploy workflow now exercises the same login. Prod account not yet tested (needs push to `main` + reviewer approval; verify in Phase 5). |
+| Remaining for Phase 3 | ⬜ Load existing data into `pos_staging` / `pos_prod` (step 5e), and confirm Cloud SQL is reachable via Cloud SQL Auth Proxy from a local test. |
+
+Notes for resuming:
+- A first instance was created by mistake in `europe-west10` (Berlin, about 50% pricier) and deleted; confirm in the console that only `pos-mysql-1` remains.
+- DB user passwords have not been created or shared here; they go in a password manager and then Secret Manager, never in the repo.
+- Cloud SQL root and user passwords must not be pasted into chat.
+- Cloud SQL's console cannot scope a user to one database, so the grants are applied with SQL (`GRANT ... ON pos_staging.*`).
+- Still unverified: whether the Cloud SQL instance has automated backups on, and that the Berlin deletion finished.
 
 **Steps:**
 1. 🧑 Create GCP project, link a billing account.
@@ -314,9 +344,13 @@ curl http://localhost:8080/healthz
 ---
 
 ### Phase 4 — CD: backend → Cloud Run (staging)
-**Status:** ⬜ Not started
+**Status:** 🟨 In progress (workflow written, not yet run)
 **Goal:** Push-to-`develop` automatically ships a working API to staging.
-**Prerequisites:** Phases 1–3 done.
+**Prerequisites:** Phases 1–3 done (the data load into `pos_staging` can finish in parallel).
+
+> Implemented in `.github/workflows/deploy-staging.yml`: reuses `ci.yml` (now also `workflow_call`), then builds and pushes the image tagged with the commit SHA, deploys `pos-api-staging` (runtime account `pos-api-staging-run`, secrets from Secret Manager, Cloud SQL attached, 0–2 instances) and curls `/healthz`. The temporary `wif-check.yml` was removed. The `migrate` job is intentionally skipped: schema changes are manual SQL applied by an admin (the app's DB users can't run DDL and there is no `prisma/migrations` folder).
+> **First-run expectation:** the new service is private, so the smoke test returns 403 on the first run. The deploy account can't change public access (`run.developer` lacks `run.services.setIamPolicy`); an owner must run once: `gcloud run services add-iam-policy-binding pos-api-staging --region=europe-west1 --member=allUsers --role=roles/run.invoker`, then re-run the failed job.
+> `CLIENT_ORIGIN` is not set for staging, so CORS defaults to `*` until the frontend domain is known.
 
 **Steps:**
 1. Extend (or add) `generatorsPosAPI/.github/workflows/deploy.yml`, triggered on push to `develop`:
@@ -390,9 +424,7 @@ curl http://localhost:8080/healthz
 
 ---
 
-## 10. Open items for you to confirm before implementation starts
-1. GCP **region** — defaulting to `europe-west1` (Belgium) as a reasonably central, fully-featured region; say if you'd prefer another.
-2. OK to proceed with **1 GCP project** (not one per environment) given the budget constraint, with the documented upgrade path later?
-3. Any existing CI/test debt to account for (no backend test suite exists yet — fine to ship CI with build+typecheck only for now and add tests incrementally)?
-
-Once these are confirmed, implementation can start at Phase 1 (Dockerfile) independent of the GCP account work, so we don't have to wait on account/billing setup to make progress.
+## 10. Decisions and open items
+1. GCP **region**: `europe-west1` (confirmed).
+2. **Project and database layout**: one project and one shared Cloud SQL instance for staging and production (confirmed).
+3. **CI/test debt**: backend automated tests, the deliberate CI failure test, and branch-protection checks remain to be addressed.
