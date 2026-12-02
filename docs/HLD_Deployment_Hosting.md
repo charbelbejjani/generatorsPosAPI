@@ -235,7 +235,7 @@ Ordered so that **CI (build pipeline) comes first** — it needs no GCP account 
 | 1 | Backend code prep: `Dockerfile`, `.dockerignore`, `/health` | 🤖 [ME] | ✅ Done |
 | 2 | CI only (build + typecheck, no deploy) for both repos | 🤖 [ME] | 🟨 In progress — both CI workflows pass |
 | 3 | GCP project & infra bootstrap (billing, APIs, Cloud SQL, Secret Manager, WIF) | 🧑 [YOU] + 🤖 [ME] | 🟨 In progress |
-| 4 | CD: backend → Cloud Run staging | 🤖 [ME] | 🟨 In progress |
+| 4 | CD: backend → Cloud Run staging | 🤖 [ME] | ✅ Done |
 | 5 | CD: backend → Cloud Run production (manual-approval gate) | 🤖 [ME] | ⬜ Not started |
 | 6 | Frontend hosting (Firebase, 2 sites, rewrites) | 🤖 [ME] + 🧑 [YOU] (Blaze plan) | ⬜ Not started |
 | 7 | Domain & DNS | 🧑 [YOU] + 🤖 [ME] | ⬜ Not started |
