@@ -1,0 +1,398 @@
+# HLD – Build, Containerization, CI/CD & Hosting (GCP)
+
+Scope: backend (`generatorsPosAPI`) + frontend (`generatorsPos`).
+Status: Phases 1–2 are in progress. No cloud infrastructure has been deployed.
+
+**Legend – who does what**
+- 🧑 **[YOU]** = manual, one-time action in the GCP Console / billing / registrar (things an assistant cannot or should not do on your behalf: paying, owning accounts, clicking consent screens).
+- 🤖 **[ME]** = things I can author/change in the codebase (Dockerfiles, workflows, `firebase.json`, scripts) once you approve the plan.
+
+Decisions already made with you:
+| Question | Decision |
+|---|---|
+| Budget | Low (~$5–15/mo target; flagged where this is tight) |
+| Environments | Staging + Production |
+| Database | Cloud SQL (managed MySQL) |
+| GCP project | Not created yet |
+| Domain registrar | No preference — recommend one |
+
+---
+
+## 1. Stack recap (what we're deploying)
+
+| Component | Repo | Tech | Build output |
+|---|---|---|---|
+| API | `generatorsPosAPI` | Node 20 + Express + TypeScript + Prisma (MySQL) | `tsc` → `dist/*.js`, needs Prisma Client generated |
+| Web app | `generatorsPos` | CRA (React 18) + TypeScript | `react-scripts build` → static `build/` (HTML/JS/CSS) |
+| DB | — | MySQL (via Prisma, `DATABASE_URL`) | — |
+| E2E tests | `generatorsPos/cypress` | Cypress, hits a running FE+API (`baseUrl: http://localhost:3000`) | — |
+
+Key facts that shape the design:
+- FE reads `process.env.REACT_APP_API_BASE_URL` **at build time** (`src/api/apiClient.ts`, defaults to `http://localhost:4000`). CRA bakes this into the JS bundle — it cannot be changed at container-start time like a backend env var. This means **FE images are environment-specific builds**, not "one image promoted across environments."
+- API already mounts everything under `/api` (`src/index.ts`) and reads `CLIENT_ORIGIN` for CORS and `DATABASE_URL`/`PORT` for config — no code changes needed for containerization itself.
+- Neither repo has a `Dockerfile` or `.github/workflows` yet — this is a greenfield DevOps setup.
+
+---
+
+## 2. Target architecture (recommended)
+
+```mermaid
+flowchart LR
+    subgraph Users
+        U[Browser]
+    end
+
+    subgraph "Firebase Hosting (Blaze plan, 2 sites)"
+        FES[pos-app-staging]
+        FEP[pos-app-prod]
+    end
+
+    subgraph "Cloud Run (europe-west1)"
+        APIS[pos-api-staging]
+        APIP[pos-api-prod]
+    end
+
+    subgraph "Cloud SQL (1 instance, shared-core)"
+        DBS[(db: pos_staging)]
+        DBP[(db: pos_prod)]
+    end
+
+    AR[Artifact Registry\npos-images/api]
+    SM[Secret Manager]
+
+    U -->|staging.yourdomain.com| FES
+    U -->|yourdomain.com / app.yourdomain.com| FEP
+    FES -->|rewrite /api/**| APIS
+    FEP -->|rewrite /api/**| APIP
+    APIS --> DBS
+    APIP --> DBP
+    APIS -.secrets.-> SM
+    APIP -.secrets.-> SM
+
+    GH[GitHub Actions] -->|build & push| AR
+    AR -->|deploy| APIS
+    AR -->|deploy| APIP
+    GH -->|deploy| FES
+    GH -->|deploy| FEP
+```
+
+**Why this shape (vs. alternatives), given the low budget:**
+
+| Decision | Chosen | Alternative considered | Why not |
+|---|---|---|---|
+| API hosting | **Cloud Run** (serverless, scale-to-zero) | GKE / Compute Engine VM | GKE has a cluster management overhead and no free tier; a VM is always-billed and you'd manage OS patching/Docker/Nginx yourself. Cloud Run bills per request and has a generous always-free tier — best fit for low traffic + low budget + "new to DevOps". |
+| FE hosting | **Firebase Hosting** (2 sites, same GCP project) | Cloud Storage + Cloud Load Balancer + CDN | A Global HTTPS Load Balancer has a **fixed ~$18+/mo** charge just for existing, before any traffic — that alone blows the budget. Firebase Hosting gives free CDN, free managed SSL, and (important) **can rewrite `/api/**` straight to Cloud Run**, so the FE and API share one origin/domain with zero CORS configuration and no `REACT_APP_API_BASE_URL` per-environment juggling (leave it empty → relative calls). |
+| DB | **Cloud SQL, 1 instance, 2 logical databases** (`pos_staging`, `pos_prod`) with separate DB users/grants | 2 separate Cloud SQL instances (one per env) | You explicitly chose Cloud SQL (managed) over self-hosting. A single smallest-tier instance (shared-core) hosting two schemas keeps you to **one fixed monthly cost** instead of two, which matters a lot at a "low" budget. Isolation is still enforced at the DB-user/grant level so staging credentials cannot touch the prod schema. |
+| GCP project layout | **1 project**, resources suffixed `-staging` / `-prod` | 1 project per environment | Project-per-env is the textbook best practice for strong isolation, but doubles setup (billing links, API enablement, Workload Identity pools) for a first DevOps project. Documented as a future upgrade path (§9). |
+| Registry | **Artifact Registry** | Docker Hub | Artifact Registry is same-project, IAM-integrated, no extra account, and Cloud Run pulls from it natively with no extra auth wiring. |
+
+> Firebase Hosting → Cloud Run rewrites require the Hosting site to be on the **Blaze** (pay-as-you-go) plan, not Spark. This does **not** mean a fixed monthly fee — Blaze is metered and the same generous no-cost tiers still apply (10 GiB/mo transfer, etc.). You simply must link a Cloud Billing account, which you'll already have for Cloud Run/Cloud SQL anyway.
+
+### Why a single domain avoids a whole class of problems
+Because the FE calls relative `/api/...` and Firebase Hosting rewrites those paths server-side to Cloud Run, the browser only ever talks to one origin (`app.yourdomain.com`). That means: no CORS preflight config to maintain, no separate TLS cert/domain-mapping for the API, and the FE build becomes environment-agnostic for the API URL (only `REACT_APP_API_BASE_URL=""` everywhere).
+
+*(Alternative B, briefly: if you later need the API reachable directly — e.g. a future mobile app — add a second, direct path: Cloud Run "domain mapping" for `api.yourdomain.com`. That still works alongside the Firebase rewrite; it's additive, not a redesign.)*
+
+---
+
+## 3. Build & Docker design
+
+### 3.1 Backend image (`generatorsPosAPI`)
+Multi-stage `Dockerfile` (to be added at repo root):
+
+```
+Stage 1 "builder"  (node:20-alpine)
+  - npm ci
+  - npx prisma generate
+  - npm run build            # tsc -> dist/
+
+Stage 2 "runtime"   (node:20-alpine)
+  - npm ci --omit=dev
+  - copy dist/, prisma/ (schema + generated client), package.json
+  - npx prisma generate       # regenerate client for runtime deps only, or copy from builder
+  - non-root user
+  - EXPOSE 8080 (Cloud Run expects the container to listen on $PORT, default 8080)
+  - CMD ["node", "dist/index.js"]
+```
+
+Notes / small code changes needed:
+- `src/index.ts` already uses `process.env.PORT`, good — but **Cloud Run injects `PORT=8080`**; nothing to change, just don't hardcode 4000 in the container.
+- Add a lightweight `GET /healthz` route (not currently present) returning `200 ok` — used for Cloud Run startup/liveness probing and CI smoke tests.
+- `.dockerignore` excluding `node_modules`, `dist`, `.env*`, `bruno*`.
+
+### 3.2 Frontend "image" (`generatorsPos`)
+No container needed for the recommended design — Firebase Hosting serves static files directly (no Dockerfile, no server to run/patch). CI builds `npm run build` with the right `REACT_APP_*` values (an `.env.production`/`.env.staging` pair, not committed with secrets since none of today's FE env vars are sensitive) and uploads the `build/` folder via the Firebase CLI/GitHub Action.
+
+*(If you later switch to Alternative B serving the FE from a container, it's a 5-line Nginx-on-alpine Dockerfile — noted here only so the option is visible, not recommended now.)*
+
+### 3.3 Image tagging & registry layout
+- Artifact Registry repo: `europe-west1-docker.pkg.dev/<PROJECT_ID>/pos-images/api`
+- Tag scheme: `:<git-sha>` for every build (immutable), plus a moving `:staging-latest` / `:prod-latest` tag for convenience. Cloud Run is always deployed by the immutable SHA tag, never `:latest`, so rollbacks are just "redeploy previous SHA".
+
+---
+
+## 4. CI/CD design (GitHub Actions)
+
+### 4.1 Branching → environment mapping
+| Branch | Target |
+|---|---|
+| `develop` | staging (auto-deploy on push) |
+| `main` | production (auto-deploy, gated by a required reviewer via a GitHub **Environment**) |
+| PRs | build + unit/type-check only, no deploy |
+
+### 4.2 Backend workflow (`generatorsPosAPI/.github/workflows/deploy.yml`)
+Jobs, in order:
+1. **build-test** — `npm ci`, `npx tsc --noEmit`, (add real tests later), `npx prisma validate`.
+2. **docker-build-push** — Buildx build using the Dockerfile above, push to Artifact Registry tagged with `${{ github.sha }}`.
+3. **migrate** — runs `npx prisma migrate deploy` against the target DB. Connects from the runner using the **Cloud SQL Auth Proxy** (official `google-github-actions/get-gke-credentials`-style action or the `cloud-sql-proxy` binary) so no public IP allow-listing of GitHub's dynamic IPs is needed.
+4. **deploy** — `google-github-actions/deploy-cloudrun` pointing at `pos-api-staging` or `pos-api-prod`, passing the new image tag, `--set-secrets` for DB URL/JWT secret (from Secret Manager), `--add-cloudsql-instances`.
+5. **smoke-test** — `curl` the deployed `/healthz`; optionally run the existing Cypress `login.cy.ts` against the **staging** URL only (not prod) as a post-deploy check.
+
+### 4.3 Frontend workflow (`generatorsPos/.github/workflows/deploy.yml`)
+1. **build-test** — `npm ci`, `npx tsc --noEmit`, CRA build with the environment-specific `.env` file.
+2. **deploy** — `FirebaseExtended/action-hosting-deploy` targeting the `pos-app-staging` or `pos-app-prod` Firebase Hosting site.
+3. For PRs (optional nice-to-have): Firebase Hosting **preview channels** give every PR a throwaway preview URL automatically via the same action — useful for visual review before merge, at no extra infra cost.
+
+### 4.4 Authentication: GitHub Actions → GCP
+Recommended: **Workload Identity Federation (WIF)** — no long-lived JSON service-account key stored in GitHub Secrets at all; GitHub's OIDC token is exchanged for short-lived GCP credentials per run. Slightly more one-time setup (a Workload Identity Pool + Provider + 1-2 deploy service accounts), but it's the current best practice and avoids the single biggest leaked-credential risk in CI/CD. I'll document the exact `gcloud` commands for this setup when we implement (§9, Phase 0).
+
+Two deploy service accounts (least privilege, not `Owner`/`Editor`):
+| SA | Roles |
+|---|---|
+| `gh-deploy-staging@` | `roles/run.developer`, `roles/artifactregistry.writer`, `roles/cloudsql.client`, `roles/secretmanager.secretAccessor` (staging secrets only), `roles/firebasehosting.admin` |
+| `gh-deploy-prod@` | same roles, bound only to prod resources/secrets |
+
+### 4.5 Secrets inventory
+| Secret | Lives in | Used by |
+|---|---|---|
+| `DATABASE_URL` (staging/prod) | Secret Manager | Cloud Run API (mounted as env var) |
+| `JWT_SECRET` (staging/prod) | Secret Manager | Cloud Run API |
+| `WIF_PROVIDER`, `WIF_SERVICE_ACCOUNT` | GitHub Actions repo/environment secrets | GH Actions auth step |
+| `FIREBASE_PROJECT_ID` | GitHub Actions secrets | FE deploy action |
+| none (DB password, API keys) should ever be committed to `.env` files in git — `.env.example` stays as a template only, as today. |
+
+---
+
+## 5. Database & migrations
+
+- **Instance**: Cloud SQL for MySQL 8, shared-core tier (e.g. `db-f1-micro`/`db-g1-small` class), single zone (no HA replica — acceptable at this budget; documented as an upgrade path, not a recommendation to skip backups).
+- **Two logical databases** on the one instance: `pos_staging`, `pos_prod`, each with its own MySQL user and grants scoped to only its own schema.
+- **Backups**: automated daily backups + binary logging for point-in-time recovery (small extra storage cost, worth it — this is the system of record for client/payment data per the existing `HLD_Aadad_And_Payment_Collection.md`).
+- **Connectivity**:
+  - From Cloud Run → Cloud SQL: built-in Cloud Run ⇄ Cloud SQL integration (`--add-cloudsql-instances`), using the Unix-socket connector — no VPC connector needed, no public IP exposure required.
+  - From GitHub Actions (migrations only) → Cloud SQL: short-lived Cloud SQL Auth Proxy in the CI job, authenticated via the same WIF service account (`roles/cloudsql.client`).
+- **Migration safety**: `prisma migrate deploy` runs as its own CI job *before* the new Cloud Run revision gets traffic, so a failed migration blocks the deploy rather than shipping code that expects a schema that isn't there yet.
+
+---
+
+## 6. Domain & DNS plan
+
+1. 🧑 **[YOU]** buy the domain. No strong preference needed from you — recommend **Cloudflare Registrar** (at-cost pricing, no markup, easy DNS UI) or any registrar you already use; DNS can be managed wherever Firebase tells you to point records regardless of registrar.
+2. Suggested subdomain layout:
+   - `app.yourdomain.com` (or apex `yourdomain.com`) → Firebase Hosting site `pos-app-prod`
+   - `staging.yourdomain.com` → Firebase Hosting site `pos-app-staging`
+3. 🧑 **[YOU]** add the DNS records Firebase gives you (TXT for domain verification, then A/AAAA or CNAME) — this is a console click-through step tied to your registrar login, so it's manual either way.
+4. SSL is automatic & free (Firebase-managed certificates, auto-renewed) — nothing to maintain.
+
+---
+
+## 7. Observability, cost control & security
+
+- **Logging**: Cloud Run writes stdout/stderr to Cloud Logging automatically — no agent to install.
+- **Uptime & alerting**: Cloud Monitoring uptime check on `app.yourdomain.com` and `/healthz`, email alert on failure (free tier covers this at low volume).
+- **Budget alert**: 🧑 **[YOU]** set a GCP Billing budget alert (e.g. at $10/$20) — given the "low budget" target, this is the single most important 5-minute safety net to set up on day one, before anything else is deployed.
+- **IAM**: no human or CI identity gets `Owner`/`Editor`; every role above is scoped to the specific resource type it needs.
+- **Secrets rotation**: JWT secret and DB passwords are Secret Manager *versions* — rotating means adding a new version and redeploying, no code change.
+
+---
+
+## 8. Cost estimate (indicative, region/usage-dependent)
+
+| Item | Est. monthly cost |
+|---|---|
+| Cloud Run (2 services, scale-to-zero, low traffic) | $0–3 (covered by always-free tier most months) |
+| Cloud SQL (1 shared-core instance + 10GB SSD + backups) | ~$10–15 — **this is the main fixed cost** |
+| Firebase Hosting (Blaze, 2 sites, low traffic) | $0 (under free thresholds) |
+| Artifact Registry storage | <$1 |
+| Secret Manager | $0 (free tier covers a handful of secrets/accesses) |
+| Domain | ~$10–15/**year** (not monthly) |
+| **Total** | **roughly $11–19/mo** + yearly domain |
+
+This sits right at the edge of the stated "low" budget band, and Cloud SQL is the lever if it needs to come down further (e.g., pause/delete the staging instance data between test cycles, or revisit self-hosting MySQL in a small container later).
+
+---
+
+## 9. Rollout plan (phased, so we can implement incrementally)
+
+Ordered so that **CI (build pipeline) comes first** — it needs no GCP account at all — then **infra bootstrap**, then **CD (deploy pipeline)**, then **hosting (Firebase + domain)**. Each phase below is self-contained: if we stop and come back later, the "Status" line + "Definition of done" tell us exactly where we left off and what's left.
+
+> **How to use this section when resuming work:** find the first phase whose Status is not `✅ Done`, re-read its "Prerequisites" to confirm nothing upstream changed, then follow "Steps".
+
+### Quick status tracker
+
+| Phase | What | Who | Status |
+|---|---|---|---|
+| 1 | Backend code prep: `Dockerfile`, `.dockerignore`, `/healthz` | 🤖 [ME] | 🟨 In progress |
+| 2 | CI only (build + typecheck, no deploy) for both repos | 🤖 [ME] | 🟨 In progress |
+| 3 | GCP project & infra bootstrap (billing, APIs, Cloud SQL, Secret Manager, WIF) | 🧑 [YOU] + 🤖 [ME] | ⬜ Not started |
+| 4 | CD: backend → Cloud Run staging | 🤖 [ME] | ⬜ Not started |
+| 5 | CD: backend → Cloud Run production (manual-approval gate) | 🤖 [ME] | ⬜ Not started |
+| 6 | Frontend hosting (Firebase, 2 sites, rewrites) | 🤖 [ME] + 🧑 [YOU] (Blaze plan) | ⬜ Not started |
+| 7 | Domain & DNS | 🧑 [YOU] + 🤖 [ME] | ⬜ Not started |
+| 8 | Observability, budget alert, smoke tests | 🤖 [ME] + 🧑 [YOU] (confirm alert email) | ⬜ Not started |
+
+Update the Status column (⬜ Not started / 🟨 In progress / ✅ Done) as phases complete, so this table always reflects reality.
+
+---
+
+### Phase 1 — Backend code prep (Dockerfile, healthz)
+**Status:** 🟨 In progress
+**Goal:** Make the API buildable/runnable as a container, independent of any cloud account.
+**Prerequisites:** None — can start immediately.
+
+> Implemented: `Dockerfile`, `.dockerignore`, and `GET /healthz` (in `src/index.ts`) added. TypeScript build (`npm run build`) and a local `node dist/index.js` run were verified — `/healthz` returns `200 {"status":"ok"}`. The Docker build and container smoke test still need to pass, either locally or in the backend CI workflow.
+
+**Steps:**
+1. Add `Dockerfile` at the repo root (`generatorsPosAPI/Dockerfile`), multi-stage as described in §3.1:
+   - Stage `builder` (`node:20-alpine`): `npm ci`, `npx prisma generate`, `npm run build`.
+   - Stage `runtime` (`node:20-alpine`): `npm ci --omit=dev`, copy `dist/`, `prisma/`, `package.json`, regenerate/copy Prisma client, run as non-root user, `EXPOSE 8080`, `CMD ["node", "dist/index.js"]`.
+2. Add `.dockerignore` excluding `node_modules`, `dist`, `.env*`, `bruno*`, `.git`.
+3. Add `GET /healthz` route to the Express app (simple `200 ok` / `{status:"ok"}`, no auth, no DB dependency so it reflects process liveness).
+4. Confirm `src/index.ts` listens on `process.env.PORT` (already does — just don't hardcode `4000` in the container path).
+
+**Files touched:** `Dockerfile` (new), `.dockerignore` (new), `src/index.ts` or a new route file for `/healthz`.
+
+**Commands to verify locally:**
+```powershell
+docker build -t pos-api:local .
+docker run --rm -p 8080:8080 -e PORT=8080 -e DATABASE_URL="<local-or-dummy>" pos-api:local
+curl http://localhost:8080/healthz
+```
+
+**Definition of done:** image builds without errors; container starts and `/healthz` returns `200`.
+
+---
+
+### Phase 2 — CI only (build + typecheck, no deploy)
+**Status:** 🟨 In progress
+**Goal:** Catch build/type errors on every PR with zero cloud dependency — the cheapest, fastest win and a prerequisite for trusting later CD stages.
+**Prerequisites:** Phase 1 implementation available. Its container build and liveness check can be verified by this workflow.
+
+**Steps:**
+1. `generatorsPosAPI/.github/workflows/ci.yml`:
+   - Trigger: `pull_request` (and optionally `push` to `develop`/`main` for visibility).
+   - Jobs: `npm ci` → `npx prisma generate` → `npx tsc --noEmit` → `npx prisma validate` → Docker build and `/healthz` container smoke test (no image push).
+2. `generatorsPos/.github/workflows/ci.yml`:
+   - Trigger: `pull_request`.
+   - Jobs: `npm ci` → `npx tsc --noEmit` → `npm run build` (CRA build, default/dummy env values). Node 22 satisfies the installed Cypress package's engine requirement; its binary download is skipped because this workflow does not run Cypress.
+3. Make both workflows required status checks on the default branch (repo Settings → Branches → branch protection), once stable.
+
+**Files touched:** `generatorsPosAPI/.github/workflows/ci.yml` (new), `generatorsPos/.github/workflows/ci.yml` (new).
+
+**Definition of done:** opening a PR in either repo triggers the workflow and shows pass/fail in the PR checks; a deliberate type error fails the check.
+
+---
+
+### Phase 3 — GCP project & infra bootstrap
+**Status:** ⬜ Not started
+**Goal:** Stand up the cloud resources that Phases 4–7 deploy into.
+**Prerequisites:** Open items from §10 confirmed (region, 1-project-vs-per-env). Phase 1–2 can finish independently while waiting on this.
+
+**Steps:**
+1. 🧑 Create GCP project, link a billing account.
+2. 🧑 Set a Billing budget alert (e.g. $10/$20) — do this before anything else is deployed.
+3. 🧑/🤖 Enable APIs: Cloud Run, Cloud SQL Admin, Artifact Registry, Secret Manager, IAM Credentials (for WIF).
+4. 🧑/🤖 Create Artifact Registry repo: `europe-west1-docker.pkg.dev/<PROJECT_ID>/pos-images/api` (region per §10 decision).
+5. 🧑/🤖 Provision Cloud SQL for MySQL 8 (shared-core tier, single zone), then create 2 logical databases (`pos_staging`, `pos_prod`) each with its own MySQL user/grants scoped to its own schema.
+6. 🤖 Store `DATABASE_URL` (staging + prod) and `JWT_SECRET` (staging + prod) in Secret Manager.
+7. 🧑 Run one-time Workload Identity Federation setup (pool + provider trusting this GitHub repo) — needs project-owner permissions; 🤖 provides the exact `gcloud` command script.
+8. 🧑/🤖 Create 2 deploy service accounts with least-privilege roles per §4.4 table (`gh-deploy-staging`, `gh-deploy-prod`), bound only to their own environment's resources/secrets.
+9. 🤖 Add `WIF_PROVIDER`, `WIF_SERVICE_ACCOUNT` (per env) as GitHub Actions secrets/environment secrets.
+
+**Definition of done:** `gcloud auth` via WIF succeeds from a throwaway GitHub Actions run (e.g. `gcloud projects describe`); Cloud SQL reachable via Cloud SQL Auth Proxy from a local test; secrets readable by the respective service account only.
+
+---
+
+### Phase 4 — CD: backend → Cloud Run (staging)
+**Status:** ⬜ Not started
+**Goal:** Push-to-`develop` automatically ships a working API to staging.
+**Prerequisites:** Phases 1–3 done.
+
+**Steps:**
+1. Extend (or add) `generatorsPosAPI/.github/workflows/deploy.yml`, triggered on push to `develop`:
+   - `build-test` job (reuse Phase 2 CI job).
+   - `docker-build-push`: Buildx build, tag `:${{ github.sha }}`, push to Artifact Registry.
+   - `migrate`: start Cloud SQL Auth Proxy in the runner (authenticated via WIF), run `npx prisma migrate deploy` against `pos_staging`.
+   - `deploy`: `google-github-actions/deploy-cloudrun` → `pos-api-staging`, passing the new image SHA tag, `--set-secrets` for `DATABASE_URL`/`JWT_SECRET`, `--add-cloudsql-instances`.
+   - `smoke-test`: `curl` the deployed `/healthz`.
+2. Confirm migration failure blocks deploy (job ordering, not parallel).
+
+**Definition of done:** a push to `develop` results in a new Cloud Run revision on `pos-api-staging` serving the latest code, visible via `curl https://<staging-url>/healthz`.
+
+---
+
+### Phase 5 — CD: backend → Cloud Run (production)
+**Status:** ⬜ Not started
+**Goal:** Same pipeline, but to prod, with a human approval gate.
+**Prerequisites:** Phase 4 proven stable on staging.
+
+**Steps:**
+1. Create a GitHub **Environment** named `production` with required reviewers.
+2. Duplicate the Phase 4 job graph targeting `pos-api-prod` / `pos_prod`, triggered on push to `main`, gated by the `production` environment (workflow `environment: production`).
+3. Confirm rollback plan: redeploy a previous image SHA tag via `deploy-cloudrun` if a release is bad.
+
+**Definition of done:** a push to `main` pauses for manual approval, then deploys to `pos-api-prod` only after approval; rollback to a previous SHA tested at least once.
+
+---
+
+### Phase 6 — Frontend hosting (Firebase)
+**Status:** ⬜ Not started
+**Goal:** Serve the React build as static hosting with `/api/**` rewritten to the matching Cloud Run service — single origin, no CORS.
+**Prerequisites:** Phase 4 (staging API) done so rewrites have something to point at; Phase 5 for the prod rewrite target.
+
+**Steps:**
+1. 🧑 Link the GCP project to Firebase, upgrade to Blaze plan.
+2. 🤖 Add `firebase.json` with 2 Hosting sites (`pos-app-staging`, `pos-app-prod`) and rewrites of `/api/**` → `pos-api-staging` / `pos-api-prod` Cloud Run services respectively.
+3. 🤖 Add `generatorsPos/.github/workflows/deploy.yml`: `npm ci` → `tsc --noEmit` → CRA build with the right `.env` → `FirebaseExtended/action-hosting-deploy` to the matching site, triggered by `develop`/`main`.
+4. 🤖 (Optional) enable PR preview channels via the same action for visual review before merge.
+
+**Definition of done:** visiting the Firebase-provided staging URL loads the app and its API calls (relative `/api/...`) succeed against `pos-api-staging`.
+
+---
+
+### Phase 7 — Domain & DNS
+**Status:** ⬜ Not started
+**Goal:** Serve the app on a real domain instead of the default Firebase URLs.
+**Prerequisites:** Phase 6 done.
+
+**Steps:**
+1. 🧑 Buy domain (e.g. Cloudflare Registrar).
+2. 🧑 Add the domain in Firebase Hosting console for both sites (`app.yourdomain.com` → prod, `staging.yourdomain.com` → staging).
+3. 🧑 Add the DNS verification + A/AAAA/CNAME records Firebase provides, at the registrar/DNS provider.
+4. Wait for Firebase-managed SSL certificate to issue (automatic, no action needed once DNS propagates).
+
+**Definition of done:** `https://app.yourdomain.com` and `https://staging.yourdomain.com` both load over valid HTTPS and hit the correct Cloud Run backend.
+
+---
+
+### Phase 8 — Observability, budget & smoke tests
+**Status:** ⬜ Not started
+**Goal:** Know immediately if something breaks or costs spike, without manual polling.
+**Prerequisites:** Phases 3–7 done (needs real URLs/resources to monitor).
+
+**Steps:**
+1. 🤖 Cloud Monitoring uptime check on `/healthz` for both staging and prod Cloud Run URLs and the public domain(s); email alert on failure.
+2. 🧑 Confirm the budget alert email (set in Phase 3) actually arrives — send a test if GCP supports it, otherwise verify config only.
+3. 🤖 Wire the existing Cypress `login.cy.ts` (or equivalent) into the staging deploy workflow as a post-deploy smoke test (staging only, never prod).
+4. 🤖 Document the secrets-rotation procedure (new Secret Manager version + redeploy) inline in this doc or a short runbook.
+
+**Definition of done:** an uptime check alert fires in a deliberate test (e.g. temporarily scale staging service to 0 min/max and force an outage, then revert); Cypress smoke test runs and reports in the staging workflow logs.
+
+---
+
+## 10. Open items for you to confirm before implementation starts
+1. GCP **region** — defaulting to `europe-west1` (Belgium) as a reasonably central, fully-featured region; say if you'd prefer another.
+2. OK to proceed with **1 GCP project** (not one per environment) given the budget constraint, with the documented upgrade path later?
+3. Any existing CI/test debt to account for (no backend test suite exists yet — fine to ship CI with build+typecheck only for now and add tests incrementally)?
+
+Once these are confirmed, implementation can start at Phase 1 (Dockerfile) independent of the GCP account work, so we don't have to wait on account/billing setup to make progress.
