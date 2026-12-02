@@ -117,7 +117,7 @@ Stage 2 "runtime"   (node:20-alpine)
 
 Notes / small code changes needed:
 - `src/index.ts` already uses `process.env.PORT`, good — but **Cloud Run injects `PORT=8080`**; nothing to change, just don't hardcode 4000 in the container.
-- Add a lightweight `GET /healthz` route (not currently present) returning `200 ok` — used for Cloud Run startup/liveness probing and CI smoke tests.
+- Add a lightweight `GET /health` route (not `/healthz`: Cloud Run reserves paths ending in "z" and answers them with a Google 404 before they reach the container) returning `200 ok` — used for Cloud Run startup/liveness probing and CI smoke tests.
 - `.dockerignore` excluding `node_modules`, `dist`, `.env*`, `bruno*`.
 
 ### 3.2 Frontend "image" (`generatorsPos`)
@@ -146,7 +146,7 @@ Jobs, in order:
 2. **docker-build-push** — Buildx build using the Dockerfile above, push to Artifact Registry tagged with `${{ github.sha }}`.
 3. **migrate** — runs `npx prisma migrate deploy` against the target DB. Connects from the runner using the **Cloud SQL Auth Proxy** (official `google-github-actions/get-gke-credentials`-style action or the `cloud-sql-proxy` binary) so no public IP allow-listing of GitHub's dynamic IPs is needed.
 4. **deploy** — `google-github-actions/deploy-cloudrun` pointing at `pos-api-staging` or `pos-api-prod`, passing the new image tag, `--set-secrets` for DB URL/JWT secret (from Secret Manager), `--add-cloudsql-instances`.
-5. **smoke-test** — `curl` the deployed `/healthz`; optionally run the existing Cypress `login.cy.ts` against the **staging** URL only (not prod) as a post-deploy check.
+5. **smoke-test** — `curl` the deployed `/health`; optionally run the existing Cypress `login.cy.ts` against the **staging** URL only (not prod) as a post-deploy check.
 
 ### 4.3 Frontend workflow (`generatorsPos/.github/workflows/deploy.yml`)
 1. **build-test** — `npm ci`, `npx tsc --noEmit`, CRA build with the environment-specific `.env` file.
@@ -199,7 +199,7 @@ Two deploy service accounts (least privilege, not `Owner`/`Editor`):
 ## 7. Observability, cost control & security
 
 - **Logging**: Cloud Run writes stdout/stderr to Cloud Logging automatically — no agent to install.
-- **Uptime & alerting**: Cloud Monitoring uptime check on `app.yourdomain.com` and `/healthz`, email alert on failure (free tier covers this at low volume).
+- **Uptime & alerting**: Cloud Monitoring uptime check on `app.yourdomain.com` and `/health`, email alert on failure (free tier covers this at low volume).
 - **Budget alert**: 🧑 **[YOU]** set a GCP Billing budget alert (e.g. at $10/$20) — given the "low budget" target, this is the single most important 5-minute safety net to set up on day one, before anything else is deployed.
 - **IAM**: no human or CI identity gets `Owner`/`Editor`; every role above is scoped to the specific resource type it needs.
 - **Secrets rotation**: JWT secret and DB passwords are Secret Manager *versions* — rotating means adding a new version and redeploying, no code change.
@@ -232,7 +232,7 @@ Ordered so that **CI (build pipeline) comes first** — it needs no GCP account 
 
 | Phase | What | Who | Status |
 |---|---|---|---|
-| 1 | Backend code prep: `Dockerfile`, `.dockerignore`, `/healthz` | 🤖 [ME] | ✅ Done |
+| 1 | Backend code prep: `Dockerfile`, `.dockerignore`, `/health` | 🤖 [ME] | ✅ Done |
 | 2 | CI only (build + typecheck, no deploy) for both repos | 🤖 [ME] | 🟨 In progress — both CI workflows pass |
 | 3 | GCP project & infra bootstrap (billing, APIs, Cloud SQL, Secret Manager, WIF) | 🧑 [YOU] + 🤖 [ME] | 🟨 In progress |
 | 4 | CD: backend → Cloud Run staging | 🤖 [ME] | 🟨 In progress |
@@ -245,31 +245,31 @@ Update the Status column (⬜ Not started / 🟨 In progress / ✅ Done) as phas
 
 ---
 
-### Phase 1 — Backend code prep (Dockerfile, healthz)
+### Phase 1 — Backend code prep (Dockerfile, health endpoint)
 **Status:** ✅ Done
 **Goal:** Make the API buildable/runnable as a container, independent of any cloud account.
 **Prerequisites:** None — can start immediately.
 
-> Implemented: `Dockerfile`, `.dockerignore`, and `GET /healthz` (in `src/index.ts`) added. The Docker image build and container liveness check passed in [backend CI](https://github.com/charbelbejjani/generatorsPosAPI/actions/runs/46739178665).
+> Implemented: `Dockerfile`, `.dockerignore`, and `GET /health` (in `src/index.ts`) added. It was first `/healthz`, but Cloud Run reserves paths ending in "z" and returns a Google 404 for them, so it was renamed. The Docker image build and container liveness check passed in [backend CI](https://github.com/charbelbejjani/generatorsPosAPI/actions/runs/46739178665).
 
 **Steps:**
 1. Add `Dockerfile` at the repo root (`generatorsPosAPI/Dockerfile`), multi-stage as described in §3.1:
    - Stage `builder` (`node:20-alpine`): `npm ci`, `npx prisma generate`, `npm run build`.
    - Stage `runtime` (`node:20-alpine`): `npm ci --omit=dev`, copy `dist/`, `prisma/`, `package.json`, regenerate/copy Prisma client, run as non-root user, `EXPOSE 8080`, `CMD ["node", "dist/index.js"]`.
 2. Add `.dockerignore` excluding `node_modules`, `dist`, `.env*`, `bruno*`, `.git`.
-3. Add `GET /healthz` route to the Express app (simple `200 ok` / `{status:"ok"}`, no auth, no DB dependency so it reflects process liveness).
+3. Add `GET /health` route to the Express app (simple `200 ok` / `{status:"ok"}`, no auth, no DB dependency so it reflects process liveness).
 4. Confirm `src/index.ts` listens on `process.env.PORT` (already does — just don't hardcode `4000` in the container path).
 
-**Files touched:** `Dockerfile` (new), `.dockerignore` (new), `src/index.ts` or a new route file for `/healthz`.
+**Files touched:** `Dockerfile` (new), `.dockerignore` (new), `src/index.ts` or a new route file for `/health`.
 
 **Commands to verify locally:**
 ```powershell
 docker build -t pos-api:local .
 docker run --rm -p 8080:8080 -e PORT=8080 -e DATABASE_URL="<local-or-dummy>" pos-api:local
-curl http://localhost:8080/healthz
+curl http://localhost:8080/health
 ```
 
-**Definition of done:** image builds without errors; container starts and `/healthz` returns `200`.
+**Definition of done:** image builds without errors; container starts and `/health` returns `200`.
 
 ---
 
@@ -283,7 +283,7 @@ curl http://localhost:8080/healthz
 **Steps:**
 1. `generatorsPosAPI/.github/workflows/ci.yml`:
    - Trigger: `pull_request` (and optionally `push` to `develop`/`main` for visibility).
-   - Jobs: `npm ci` → `npx prisma generate` → `npx tsc --noEmit` → `npx prisma validate` → Docker build and `/healthz` container smoke test (no image push).
+   - Jobs: `npm ci` → `npx prisma generate` → `npx tsc --noEmit` → `npx prisma validate` → Docker build and `/health` container smoke test (no image push).
 2. `generatorsPos/.github/workflows/ci.yml`:
    - Trigger: `pull_request`.
    - Jobs: `npm ci` → `npx tsc --noEmit` → `npm run build` (CRA build, default/dummy env values). Node 22 satisfies the installed Cypress package's engine requirement; its binary download is skipped because this workflow does not run Cypress.
@@ -348,7 +348,7 @@ Notes for resuming:
 **Goal:** Push-to-`develop` automatically ships a working API to staging.
 **Prerequisites:** Phases 1–3 done (the data load into `pos_staging` can finish in parallel).
 
-> Implemented in `.github/workflows/deploy-staging.yml`: reuses `ci.yml` (now also `workflow_call`), then builds and pushes the image tagged with the commit SHA, deploys `pos-api-staging` (runtime account `pos-api-staging-run`, secrets from Secret Manager, Cloud SQL attached, 0–2 instances) and curls `/healthz`. The temporary `wif-check.yml` was removed. The `migrate` job is intentionally skipped: schema changes are manual SQL applied by an admin (the app's DB users can't run DDL and there is no `prisma/migrations` folder).
+> Implemented in `.github/workflows/deploy-staging.yml`: reuses `ci.yml` (now also `workflow_call`), then builds and pushes the image tagged with the commit SHA, deploys `pos-api-staging` (runtime account `pos-api-staging-run`, secrets from Secret Manager, Cloud SQL attached, 0–2 instances) and curls `/health`. The temporary `wif-check.yml` was removed. The `migrate` job is intentionally skipped: schema changes are manual SQL applied by an admin (the app's DB users can't run DDL and there is no `prisma/migrations` folder).
 > **First-run expectation:** the new service is private, so the smoke test returns 403 on the first run. The deploy account can't change public access (`run.developer` lacks `run.services.setIamPolicy`); an owner must run once: `gcloud run services add-iam-policy-binding pos-api-staging --region=europe-west1 --member=allUsers --role=roles/run.invoker`, then re-run the failed job.
 > `CLIENT_ORIGIN` is not set for staging, so CORS defaults to `*` until the frontend domain is known.
 
@@ -358,10 +358,10 @@ Notes for resuming:
    - `docker-build-push`: Buildx build, tag `:${{ github.sha }}`, push to Artifact Registry.
    - `migrate`: start Cloud SQL Auth Proxy in the runner (authenticated via WIF), run `npx prisma migrate deploy` against `pos_staging`.
    - `deploy`: `google-github-actions/deploy-cloudrun` → `pos-api-staging`, passing the new image SHA tag, `--set-secrets` for `DATABASE_URL`/`JWT_SECRET`, `--add-cloudsql-instances`.
-   - `smoke-test`: `curl` the deployed `/healthz`.
+   - `smoke-test`: `curl` the deployed `/health`.
 2. Confirm migration failure blocks deploy (job ordering, not parallel).
 
-**Definition of done:** a push to `develop` results in a new Cloud Run revision on `pos-api-staging` serving the latest code, visible via `curl https://<staging-url>/healthz`.
+**Definition of done:** a push to `develop` results in a new Cloud Run revision on `pos-api-staging` serving the latest code, visible via `curl https://<staging-url>/health`.
 
 ---
 
@@ -415,7 +415,7 @@ Notes for resuming:
 **Prerequisites:** Phases 3–7 done (needs real URLs/resources to monitor).
 
 **Steps:**
-1. 🤖 Cloud Monitoring uptime check on `/healthz` for both staging and prod Cloud Run URLs and the public domain(s); email alert on failure.
+1. 🤖 Cloud Monitoring uptime check on `/health` for both staging and prod Cloud Run URLs and the public domain(s); email alert on failure.
 2. 🧑 Confirm the budget alert email (set in Phase 3) actually arrives — send a test if GCP supports it, otherwise verify config only.
 3. 🤖 Wire the existing Cypress `login.cy.ts` (or equivalent) into the staging deploy workflow as a post-deploy smoke test (staging only, never prod).
 4. 🤖 Document the secrets-rotation procedure (new Secret Manager version + redeploy) inline in this doc or a short runbook.
