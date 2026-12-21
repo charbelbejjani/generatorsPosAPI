@@ -1,7 +1,7 @@
 # HLD – Build, Containerization, CI/CD & Hosting (GCP)
 
 Scope: backend (`generatorsPosAPI`) + frontend (`generatorsPos`).
-Status: Phase 1 is complete. Both Phase 2 CI workflows pass; the negative test and branch protection are not yet verified. Phase 3 is in progress.
+Status: Phases 1, 2 and 4 are complete (CI passes in both repos, the deliberate-failure test and branch protection are not yet verified; staging deploy and smoke test pass). Phase 3 is nearly complete (staging data loaded; `pos_prod` deferred). Phase 6 is done for staging: the staging frontend works end to end against the staging API (user-confirmed). Next: validate staging fully, then Phase 5 (production deploy) and the prod half of Phase 6.
 
 **Legend – who does what**
 - 🧑 **[YOU]** = manual, one-time action in the GCP Console / billing / registrar (things an assistant cannot or should not do on your behalf: paying, owning accounts, clicking consent screens).
@@ -235,9 +235,9 @@ Ordered so that **CI (build pipeline) comes first** — it needs no GCP account 
 | 1 | Backend code prep: `Dockerfile`, `.dockerignore`, `/health` | 🤖 [ME] | ✅ Done |
 | 2 | CI only (build + typecheck, no deploy) for both repos | 🤖 [ME] | 🟨 In progress — both CI workflows pass |
 | 3 | GCP project & infra bootstrap (billing, APIs, Cloud SQL, Secret Manager, WIF) | 🧑 [YOU] + 🤖 [ME] | 🟨 In progress |
-| 4 | CD: backend → Cloud Run staging | 🤖 [ME] | 🟨 In progress |
+| 4 | CD: backend → Cloud Run staging | 🤖 [ME] | ✅ Done |
 | 5 | CD: backend → Cloud Run production (manual-approval gate) | 🤖 [ME] | ⬜ Not started |
-| 6 | Frontend hosting (Firebase, 2 sites, rewrites) | 🤖 [ME] + 🧑 [YOU] (Blaze plan) | ⬜ Not started |
+| 6 | Frontend hosting (Firebase, 2 sites, rewrites) | 🤖 [ME] + 🧑 [YOU] (Blaze plan) | 🟨 Staging ✅ Done; prod pending Phase 5 |
 | 7 | Domain & DNS | 🧑 [YOU] + 🤖 [ME] | ⬜ Not started |
 | 8 | Observability, budget alert, smoke tests | 🤖 [ME] + 🧑 [YOU] (confirm alert email) | ⬜ Not started |
 
@@ -312,14 +312,16 @@ curl http://localhost:8080/health
 | 5a. Cloud SQL instance | ✅ Created: `pos-mysql-1`, connection name `bejjanypos:europe-west1:pos-mysql-1`. Shared core 1 vCPU, 10 GB SSD, single zone, estimate ≈ $0.01/hour. |
 | 5b. Databases `pos_staging`, `pos_prod` | ✅ Done (empty, no schema loaded yet) |
 | 5c. DB users `pos_staging_user`, `pos_prod_user` + per-database grants | ✅ Done. Both users hold only `SELECT, INSERT, UPDATE, DELETE` on their own database (grants verified with `SHOW GRANTS`). |
-| 5d. Temporary admin user `pos_admin` | 🟨 Exists (has `cloudsqlsuperuser`). Used for Cloud SQL Studio; delete it, or keep it for schema loading, once the schema is in place. |
-| 5e. Schema loading and migrations | ⬜ Deferred by user. Needs a decision before Phase 4: one-time dump/import vs Prisma baseline migrations. The runtime users can't create tables, and the repo has no `prisma/migrations` folder. |
+| 5d. Temporary admin user `pos_admin` | 🟨 Exists (has `cloudsqlsuperuser`). Used for Cloud SQL Studio, Cloud Shell loads and Navicat. Delete it once both databases are ready. |
+| 5e. Schema and data load | ✅ Done for `pos_staging` only (user-confirmed): `backup-20122026155210.sql` (structure + data, 23 tables) was imported with `mysql.exe` from a PC (`USE pos_staging;` then `SOURCE ...`) over the instance's public IP using a temporary authorized network. `pos_prod` is intentionally deferred. The runtime users can't create tables and the repo has no `prisma/migrations` folder, so schema changes are manual SQL run as `pos_admin`. |
+| 5f. Extra manual `ALTER`/`CREATE` scripts (collection columns, `client_schedule_aadad`, `sch_current`, index, `pd_paid_currency`) | ⬜ To apply on `pos_staging` only if the dump doesn't already contain them (check with `SHOW COLUMNS` / `SHOW TABLES`). Remove the `bejjany_pos_test` schema prefix first. Run statement by statement. |
+| 5g. Admin access from a PC (Navicat) | Option documented: add the PC's public IP as an Authorized network on `pos-mysql-1` (`/32`, never `0.0.0.0/0`) and connect to the public IP, port 3306, as `pos_admin`. Remove the entry when not needed. Connection is not encrypted by default; Cloud SQL Auth Proxy is the safer later option. |
 | 6. Secret Manager: `db-url-staging`, `db-url-prod`, `jwt-secret-staging`, `jwt-secret-prod` | ✅ Done (user-confirmed; values never shared). DB URLs use the Cloud SQL socket format `?socket=/cloudsql/bejjanypos:europe-west1:pos-mysql-1`. |
 | 7. Workload Identity Federation | ✅ Done. Pool `github-pool`, provider `github-provider`, trusting only `charbelbejjani/generatorsPosAPI`. |
 | 8. Service accounts | ✅ Done. `gh-deploy-staging` (usable from branch `develop` only) and `gh-deploy-prod` (branch `main` only), with `run.developer` (project-wide for now), `artifactregistry.writer` on `pos-images`, and `serviceAccountUser` on its own runtime account. Runtime accounts `pos-api-staging-run` / `pos-api-prod-run` read only their own secrets and have `cloudsql.client`. |
 | 9. GitHub environments/secrets (`staging`, `production` with required reviewer; `WIF_SERVICE_ACCOUNT` per environment; `WIF_PROVIDER` repo secret) | ✅ Done (user-confirmed) |
 | WIF check workflow | ✅ Passed for staging: [run](https://github.com/charbelbejjani/generatorsPosAPI/actions/runs/46965876239). The temporary workflow was removed; the staging deploy workflow now exercises the same login. Prod account not yet tested (needs push to `main` + reviewer approval; verify in Phase 5). |
-| Remaining for Phase 3 | ⬜ Load existing data into `pos_staging` / `pos_prod` (step 5e), and confirm Cloud SQL is reachable via Cloud SQL Auth Proxy from a local test. |
+| Remaining for Phase 3 | ⬜ Confirm the manual SQL from 5f is present on `pos_staging` (apply any that is missing), remove the temporary authorized network, optionally confirm Cloud SQL via Cloud SQL Auth Proxy, set an Artifact Registry cleanup policy (keep the 10 most recent versions), and later delete `pos_admin`. |
 
 Notes for resuming:
 - A first instance was created by mistake in `europe-west10` (Berlin, about 50% pricier) and deleted; confirm in the console that only `pos-mysql-1` remains.
@@ -344,13 +346,16 @@ Notes for resuming:
 ---
 
 ### Phase 4 — CD: backend → Cloud Run (staging)
-**Status:** 🟨 In progress (workflow written, not yet run)
+**Status:** ✅ Done. A push to `develop` builds, deploys `pos-api-staging` and passes the `/health` smoke test: [run #3](https://github.com/charbelbejjani/generatorsPosAPI/actions/runs/46974878494) (the staging database schema and data are loaded separately, see Phase 3).
 **Goal:** Push-to-`develop` automatically ships a working API to staging.
 **Prerequisites:** Phases 1–3 done (the data load into `pos_staging` can finish in parallel).
 
-> Implemented in `.github/workflows/deploy-staging.yml`: reuses `ci.yml` (now also `workflow_call`), then builds and pushes the image tagged with the commit SHA, deploys `pos-api-staging` (runtime account `pos-api-staging-run`, secrets from Secret Manager, Cloud SQL attached, 0–2 instances) and curls `/health`. The temporary `wif-check.yml` was removed. The `migrate` job is intentionally skipped: schema changes are manual SQL applied by an admin (the app's DB users can't run DDL and there is no `prisma/migrations` folder).
-> **First-run expectation:** the new service is private, so the smoke test returns 403 on the first run. The deploy account can't change public access (`run.developer` lacks `run.services.setIamPolicy`); an owner must run once: `gcloud run services add-iam-policy-binding pos-api-staging --region=europe-west1 --member=allUsers --role=roles/run.invoker`, then re-run the failed job.
+> Implemented in `.github/workflows/deploy-staging.yml`: reuses `ci.yml` (now also `workflow_call`), then builds and pushes the image tagged with the commit SHA (and `staging-latest`; provenance record disabled so each push creates one image instead of three registry entries), deploys `pos-api-staging` (runtime account `pos-api-staging-run`, secrets from Secret Manager, Cloud SQL attached, 0–2 instances) and curls `/health`. The temporary `wif-check.yml` was removed. The `migrate` job is intentionally skipped: schema changes are manual SQL applied by an admin (the app's DB users can't run DDL and there is no `prisma/migrations` folder).
+> **Lesson learned:** the health path was first `/healthz`, which Cloud Run reserves (paths ending in "z"): the smoke test got a Google 404 before reaching the container. Renamed to `/health` (PR #4).
+> **Make the service public (one-time, owner):** the deploy account can't change public access (`run.developer` lacks `run.services.setIamPolicy`), so until this is run the smoke test returns 403: `gcloud run services add-iam-policy-binding pos-api-staging --region=europe-west1 --member=allUsers --role=roles/run.invoker`. Done for staging. The same one-time step will be needed for `pos-api-prod` in Phase 5.
+> **Merged:** `ci/image-tags` (adds the `staging-latest` tag and `provenance: false`) is in `develop`.
 > `CLIENT_ORIGIN` is not set for staging, so CORS defaults to `*` until the frontend domain is known.
+> Branch flow in use: feature branch → PR into `develop` (deploys staging). `develop` was aligned with `main` after PR #1.
 
 **Steps:**
 1. Extend (or add) `generatorsPosAPI/.github/workflows/deploy.yml`, triggered on push to `develop`:
@@ -380,14 +385,21 @@ Notes for resuming:
 ---
 
 ### Phase 6 — Frontend hosting (Firebase)
-**Status:** ⬜ Not started
+**Status:** 🟨 Staging ✅ Done (user-confirmed: the staging frontend works against `pos-api-staging`). Prod pending Phase 5.
 **Goal:** Serve the React build as static hosting with `/api/**` rewritten to the matching Cloud Run service — single origin, no CORS.
 **Prerequisites:** Phase 4 (staging API) done so rewrites have something to point at; Phase 5 for the prod rewrite target.
 
+**What was built (staging):**
+- Firebase project is `bejjanypos` (display name BejjanyPOS). A stray second project `bejjanypos-10c17` was created by mistake and is unused (safe to delete).
+- Hosting sites in `bejjanypos`: `pos-app-staging` (https://pos-app-staging.web.app) and `bejjany-pos-prod` (`pos-app-prod` was taken globally). `.firebaserc` maps targets `staging` and `prod` to them; `firebase.json` rewrites `/api/**` to `pos-api-staging` / `pos-api-prod` (europe-west1), with an SPA fallback.
+- `generatorsPos/src/api/apiClient.ts` uses `??`, so an empty `REACT_APP_API_BASE_URL` gives relative `/api` calls.
+- `generatorsPos/.github/workflows/deploy.yml` (push to `develop`): `tsc`, CRA build, deploy `hosting:staging` with `firebase-tools`, then smoke tests. It authenticates with a **separate** WIF pool/provider for the FE repo, `github-pool-fe` / `github-provider-fe` (trusts only `charbelbejjani/generatorsPos`), and service account `gh-deploy-fe-staging` (roles: `firebasehosting.admin`, `run.viewer`, `serviceusage.serviceUsageConsumer`, `serviceusage.apiKeysViewer`; usable only from branch `develop`). A separate pool was used because the API's staging account is bound by branch only, so sharing the pool would have let the FE repo impersonate it. FE repo secrets: `WIF_PROVIDER`, `WIF_SERVICE_ACCOUNT`.
+- Remaining for prod: a `main`-triggered prod deploy job/workflow, a `gh-deploy-fe-prod` account bound to `main`, and PR preview channels (optional).
+
 **Steps:**
-1. 🧑 Link the GCP project to Firebase, upgrade to Blaze plan.
-2. 🤖 Add `firebase.json` with 2 Hosting sites (`pos-app-staging`, `pos-app-prod`) and rewrites of `/api/**` → `pos-api-staging` / `pos-api-prod` Cloud Run services respectively.
-3. 🤖 Add `generatorsPos/.github/workflows/deploy.yml`: `npm ci` → `tsc --noEmit` → CRA build with the right `.env` → `FirebaseExtended/action-hosting-deploy` to the matching site, triggered by `develop`/`main`.
+1. 🧑 Link the GCP project to Firebase, upgrade to Blaze plan. ✅
+2. 🤖 Add `firebase.json` with 2 Hosting sites and rewrites of `/api/**` → `pos-api-staging` / `pos-api-prod`. ✅
+3. 🤖 Add `generatorsPos/.github/workflows/deploy.yml`. ✅ for staging; prod pending.
 4. 🤖 (Optional) enable PR preview channels via the same action for visual review before merge.
 
 **Definition of done:** visiting the Firebase-provided staging URL loads the app and its API calls (relative `/api/...`) succeed against `pos-api-staging`.
@@ -428,3 +440,6 @@ Notes for resuming:
 1. GCP **region**: `europe-west1` (confirmed).
 2. **Project and database layout**: one project and one shared Cloud SQL instance for staging and production (confirmed).
 3. **CI/test debt**: backend automated tests, the deliberate CI failure test, and branch-protection checks remain to be addressed.
+4. **API address**: the API is served under the app's domain (`https://app.yourdomain.com/api/...`, `https://staging.yourdomain.com/api/...`) through the Firebase Hosting `/api/**` rewrite to Cloud Run (Phase 6). The `run.app` URL is used only for testing. A separate `api.` subdomain would need a Cloud Run domain mapping (limited feature) or a load balancer (~$18/month, over budget). Firebase Hosting strips cookies except `__session`; the API uses the `Authorization` header (JWT), to be verified in Phase 6.
+5. **Image tags and registry**: one repository `pos-images`, image `api`. Immutable commit-SHA tag is what Cloud Run deploys (rollback = redeploy an earlier SHA); moving tags `staging-latest` / `prod-latest` show the latest build per environment. The image is the same for both environments; differences come from the Cloud Run service configuration (runtime account, secrets, Cloud SQL). Add a cleanup policy to keep the 10 most recent versions.
+6. **Pending verification**: production deploy account (`gh-deploy-prod`) is untested until Phase 5; Domain (Phase 7) not purchased yet.
