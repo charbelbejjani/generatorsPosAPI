@@ -1,7 +1,7 @@
 # HLD – Build, Containerization, CI/CD & Hosting (GCP)
 
 Scope: backend (`generatorsPosAPI`) + frontend (`generatorsPos`).
-Status: Phases 1, 2 and 4 are complete (CI passes in both repos, the deliberate-failure test and branch protection are not yet verified; staging deploy and smoke test pass). Phase 3 is nearly complete (staging data loaded; `pos_prod` deferred). Phase 6 is done for staging: the staging frontend works end to end against the staging API (user-confirmed). Next: validate staging fully, then Phase 5 (production deploy) and the prod half of Phase 6.
+Status: Phases 1, 2 and 4 are complete (CI passes in both repos; the backend deliberate-failure test passed on 2026-12-22; branch protection is deferred as optional; staging deploy and smoke test pass). Phase 3 is complete for staging (data loaded, temporary network removed, cleanup policy active; `pos_prod` deferred). Phase 6 is done for staging: the staging frontend works end to end against the staging API (user-confirmed). Next: validate staging fully, then Phase 5 (production deploy) and the prod half of Phase 6.
 
 **Legend – who does what**
 - 🧑 **[YOU]** = manual, one-time action in the GCP Console / billing / registrar (things an assistant cannot or should not do on your behalf: paying, owning accounts, clicking consent screens).
@@ -278,7 +278,7 @@ curl http://localhost:8080/health
 **Goal:** Catch build/type errors on every PR with zero cloud dependency — the cheapest, fastest win and a prerequisite for trusting later CD stages.
 **Prerequisites:** Phase 1 implementation available. Its container build and liveness check can be verified by this workflow.
 
-> Both PR workflows passed: [backend CI](https://github.com/charbelbejjani/generatorsPosAPI/actions/runs/46739178665) and [frontend CI](https://github.com/charbelbejjani/generatorsPos/actions/runs/46737345358). The deliberate type-error check and required branch-protection checks have not been verified.
+> Both PR workflows passed: [backend CI](https://github.com/charbelbejjani/generatorsPosAPI/actions/runs/46739178665) and [frontend CI](https://github.com/charbelbejjani/generatorsPos/actions/runs/46737345358). The backend deliberate type-error check passed (PR #7 failed `tsc` as expected, then was removed). Required branch-protection checks are deferred (optional).
 
 **Steps:**
 1. `generatorsPosAPI/.github/workflows/ci.yml`:
@@ -314,14 +314,14 @@ curl http://localhost:8080/health
 | 5c. DB users `pos_staging_user`, `pos_prod_user` + per-database grants | ✅ Done. Both users hold only `SELECT, INSERT, UPDATE, DELETE` on their own database (grants verified with `SHOW GRANTS`). |
 | 5d. Temporary admin user `pos_admin` | 🟨 Exists (has `cloudsqlsuperuser`). Used for Cloud SQL Studio, Cloud Shell loads and Navicat. Delete it once both databases are ready. |
 | 5e. Schema and data load | ✅ Done for `pos_staging` only (user-confirmed): `backup-20122026155210.sql` (structure + data, 23 tables) was imported with `mysql.exe` from a PC (`USE pos_staging;` then `SOURCE ...`) over the instance's public IP using a temporary authorized network. `pos_prod` is intentionally deferred. The runtime users can't create tables and the repo has no `prisma/migrations` folder, so schema changes are manual SQL run as `pos_admin`. |
-| 5f. Extra manual `ALTER`/`CREATE` scripts (collection columns, `client_schedule_aadad`, `sch_current`, index, `pd_paid_currency`) | ⬜ To apply on `pos_staging` only if the dump doesn't already contain them (check with `SHOW COLUMNS` / `SHOW TABLES`). Remove the `bejjany_pos_test` schema prefix first. Run statement by statement. |
+| 5f. Extra manual `ALTER`/`CREATE` scripts (collection columns, `client_schedule_aadad`, `sch_current`, index, `pd_paid_currency`) | ✅ Verified on `pos_staging`: the dump already contains all of them. Still to check on `pos_prod` when it is loaded. |
 | 5g. Admin access from a PC (Navicat) | Option documented: add the PC's public IP as an Authorized network on `pos-mysql-1` (`/32`, never `0.0.0.0/0`) and connect to the public IP, port 3306, as `pos_admin`. Remove the entry when not needed. Connection is not encrypted by default; Cloud SQL Auth Proxy is the safer later option. |
 | 6. Secret Manager: `db-url-staging`, `db-url-prod`, `jwt-secret-staging`, `jwt-secret-prod` | ✅ Done (user-confirmed; values never shared). DB URLs use the Cloud SQL socket format `?socket=/cloudsql/bejjanypos:europe-west1:pos-mysql-1`. |
 | 7. Workload Identity Federation | ✅ Done. Pool `github-pool`, provider `github-provider`, trusting only `charbelbejjani/generatorsPosAPI`. |
 | 8. Service accounts | ✅ Done. `gh-deploy-staging` (usable from branch `develop` only) and `gh-deploy-prod` (branch `main` only), with `run.developer` (project-wide for now), `artifactregistry.writer` on `pos-images`, and `serviceAccountUser` on its own runtime account. Runtime accounts `pos-api-staging-run` / `pos-api-prod-run` read only their own secrets and have `cloudsql.client`. |
 | 9. GitHub environments/secrets (`staging`, `production` with required reviewer; `WIF_SERVICE_ACCOUNT` per environment; `WIF_PROVIDER` repo secret) | ✅ Done (user-confirmed) |
 | WIF check workflow | ✅ Passed for staging: [run](https://github.com/charbelbejjani/generatorsPosAPI/actions/runs/46965876239). The temporary workflow was removed; the staging deploy workflow now exercises the same login. Prod account not yet tested (needs push to `main` + reviewer approval; verify in Phase 5). |
-| Remaining for Phase 3 | ⬜ Confirm the manual SQL from 5f is present on `pos_staging` (apply any that is missing), remove the temporary authorized network, optionally confirm Cloud SQL via Cloud SQL Auth Proxy, set an Artifact Registry cleanup policy (keep the 10 most recent versions), and later delete `pos_admin`. |
+| Remaining for Phase 3 | 🟨 Done: the manual SQL from 5f was confirmed present on `pos_staging` (no `ALTER` needed), and the temporary authorized network was removed (staging still works, user-confirmed). Left: optionally confirm Cloud SQL via Cloud SQL Auth Proxy, and later delete `pos_admin`. The Artifact Registry cleanup policy (keep the 10 most recent versions, delete the rest) is active on `pos-images`. |
 
 Notes for resuming:
 - A first instance was created by mistake in `europe-west10` (Berlin, about 50% pricier) and deleted; confirm in the console that only `pos-mysql-1` remains.
@@ -439,7 +439,7 @@ Notes for resuming:
 ## 10. Decisions and open items
 1. GCP **region**: `europe-west1` (confirmed).
 2. **Project and database layout**: one project and one shared Cloud SQL instance for staging and production (confirmed).
-3. **CI/test debt**: backend automated tests, the deliberate CI failure test, and branch-protection checks remain to be addressed.
+3. **CI/test debt**: backend automated tests and the optional branch-protection checks remain to be addressed.
 4. **API address**: the API is served under the app's domain (`https://app.yourdomain.com/api/...`, `https://staging.yourdomain.com/api/...`) through the Firebase Hosting `/api/**` rewrite to Cloud Run (Phase 6). The `run.app` URL is used only for testing. A separate `api.` subdomain would need a Cloud Run domain mapping (limited feature) or a load balancer (~$18/month, over budget). Firebase Hosting strips cookies except `__session`; the API uses the `Authorization` header (JWT), to be verified in Phase 6.
 5. **Image tags and registry**: one repository `pos-images`, image `api`. Immutable commit-SHA tag is what Cloud Run deploys (rollback = redeploy an earlier SHA); moving tags `staging-latest` / `prod-latest` show the latest build per environment. The image is the same for both environments; differences come from the Cloud Run service configuration (runtime account, secrets, Cloud SQL). Add a cleanup policy to keep the 10 most recent versions.
 6. **Pending verification**: production deploy account (`gh-deploy-prod`) is untested until Phase 5; Domain (Phase 7) not purchased yet.
