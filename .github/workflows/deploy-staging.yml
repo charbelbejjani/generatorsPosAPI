@@ -47,7 +47,10 @@ jobs:
         with:
           context: .
           push: true
-          tags: ${{ env.IMAGE }}:${{ github.sha }}
+          provenance: false
+          tags: |
+            ${{ env.IMAGE }}:${{ github.sha }}
+            ${{ env.IMAGE }}:staging-latest
 
       - id: deploy
         uses: google-github-actions/deploy-cloudrun@v2
@@ -67,4 +70,4 @@ jobs:
       - name: Smoke test
         run: |
           curl --fail --silent --show-error --retry 10 --retry-all-errors \
-            --retry-delay 3 --max-time 10 "${{ steps.deploy.outputs.url }}/healthz"
+            --retry-delay 3 --max-time 10 "${{ steps.deploy.outputs.url }}/health"
