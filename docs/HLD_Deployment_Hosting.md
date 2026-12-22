@@ -1,7 +1,7 @@
 # HLD – Build, Containerization, CI/CD & Hosting (GCP)
 
 Scope: backend (`generatorsPosAPI`) + frontend (`generatorsPos`).
-Status: Phases 1, 2 and 4 are complete (CI passes in both repos; the backend deliberate-failure test passed on 2026-12-22; branch protection is deferred as optional; staging deploy and smoke test pass). Phase 3 is complete for staging (data loaded, temporary network removed, cleanup policy active; `pos_prod` deferred). Phase 6 is done for staging: the staging frontend works end to end against the staging API (user-confirmed). Next: validate staging fully, then Phase 5 (production deploy) and the prod half of Phase 6.
+Status: Phases 1, 2 and 4 are complete (CI passes in both repos; the backend deliberate-failure test passed on 2026-12-22; branch protection is deferred as optional; staging deploy and smoke test pass). Phase 3 is complete for staging; `pos_prod` was imported and updated, with production verification still pending. Phase 6 is done for staging: the staging frontend works end to end against the staging API (user-confirmed). Next: verify production data and configuration, then Phase 5 (production deploy) and the prod half of Phase 6.
 
 **Legend – who does what**
 - 🧑 **[YOU]** = manual, one-time action in the GCP Console / billing / registrar (things an assistant cannot or should not do on your behalf: paying, owning accounts, clicking consent screens).
@@ -137,7 +137,7 @@ No container needed for the recommended design — Firebase Hosting serves stati
 | Branch | Target |
 |---|---|
 | `develop` | staging (auto-deploy on push) |
-| `main` | production (auto-deploy, gated by a required reviewer via a GitHub **Environment**) |
+| `main` | production (auto-deploy via the GitHub **Environment**; no required reviewer by user choice) |
 | PRs | build + unit/type-check only, no deploy |
 
 ### 4.2 Backend workflow (`generatorsPosAPI/.github/workflows/deploy.yml`)
@@ -236,7 +236,7 @@ Ordered so that **CI (build pipeline) comes first** — it needs no GCP account 
 | 2 | CI only (build + typecheck, no deploy) for both repos | 🤖 [ME] | 🟨 In progress — both CI workflows pass |
 | 3 | GCP project & infra bootstrap (billing, APIs, Cloud SQL, Secret Manager, WIF) | 🧑 [YOU] + 🤖 [ME] | 🟨 In progress |
 | 4 | CD: backend → Cloud Run staging | 🤖 [ME] | ✅ Done |
-| 5 | CD: backend → Cloud Run production (manual-approval gate) | 🤖 [ME] | ⬜ Not started |
+| 5 | CD: backend → Cloud Run production | 🤖 [ME] | 🟨 Workflow prepared locally; deployment pending |
 | 6 | Frontend hosting (Firebase, 2 sites, rewrites) | 🤖 [ME] + 🧑 [YOU] (Blaze plan) | 🟨 Staging ✅ Done; prod pending Phase 5 |
 | 7 | Domain & DNS | 🧑 [YOU] + 🤖 [ME] | ⬜ Not started |
 | 8 | Observability, budget alert, smoke tests | 🤖 [ME] + 🧑 [YOU] (confirm alert email) | ⬜ Not started |
@@ -310,17 +310,17 @@ curl http://localhost:8080/health
 | 3. APIs enabled | ✅ Done |
 | 4. Artifact Registry repo `pos-images` (`europe-west1`) | ✅ Done |
 | 5a. Cloud SQL instance | ✅ Created: `pos-mysql-1`, connection name `bejjanypos:europe-west1:pos-mysql-1`. Shared core 1 vCPU, 10 GB SSD, single zone, estimate ≈ $0.01/hour. |
-| 5b. Databases `pos_staging`, `pos_prod` | ✅ Done (empty, no schema loaded yet) |
+| 5b. Databases `pos_staging`, `pos_prod` | ✅ Done (both loaded; see 5e) |
 | 5c. DB users `pos_staging_user`, `pos_prod_user` + per-database grants | ✅ Done. Both users hold only `SELECT, INSERT, UPDATE, DELETE` on their own database (grants verified with `SHOW GRANTS`). |
 | 5d. Temporary admin user `pos_admin` | 🟨 Exists (has `cloudsqlsuperuser`). Used for Cloud SQL Studio, Cloud Shell loads and Navicat. Delete it once both databases are ready. |
-| 5e. Schema and data load | ✅ Done for `pos_staging` only (user-confirmed): `backup-20122026155210.sql` (structure + data, 23 tables) was imported with `mysql.exe` from a PC (`USE pos_staging;` then `SOURCE ...`) over the instance's public IP using a temporary authorized network. `pos_prod` is intentionally deferred. The runtime users can't create tables and the repo has no `prisma/migrations` folder, so schema changes are manual SQL run as `pos_admin`. |
-| 5f. Extra manual `ALTER`/`CREATE` scripts (collection columns, `client_schedule_aadad`, `sch_current`, index, `pd_paid_currency`) | ✅ Verified on `pos_staging`: the dump already contains all of them. Still to check on `pos_prod` when it is loaded. |
+| 5e. Schema and data load | 🟨 `pos_staging` loaded from `backup-20122026155210.sql`. On 2026-12-22, Cloud SQL import loaded `backup-22122026192628.sql` into `pos_prod`; a second successful import applied consolidated auth, collection, and pages/sections updates. The temporary import bucket was deleted. Screenshots confirm `refresh_tokens`, `last_login`, and pages 28–31; the user confirmed matching source and production counts for clients, payments_details, and users. Verify production login before use. The optional token-cleanup event was not created. Runtime users can't create tables and the repo has no `prisma/migrations` folder, so schema changes require an administrative user. |
+| 5f. Extra manual `ALTER`/`CREATE` scripts (collection columns, `client_schedule_aadad`, `sch_current`, index, `pd_paid_currency`) | ✅ Verified on `pos_staging` and the relevant columns and index confirmed on `pos_prod`. The user selected November 2026 (schedule 119) as current and confirmed it is the only current production schedule. |
 | 5g. Admin access from a PC (Navicat) | Option documented: add the PC's public IP as an Authorized network on `pos-mysql-1` (`/32`, never `0.0.0.0/0`) and connect to the public IP, port 3306, as `pos_admin`. Remove the entry when not needed. Connection is not encrypted by default; Cloud SQL Auth Proxy is the safer later option. |
 | 6. Secret Manager: `db-url-staging`, `db-url-prod`, `jwt-secret-staging`, `jwt-secret-prod` | ✅ Done (user-confirmed; values never shared). DB URLs use the Cloud SQL socket format `?socket=/cloudsql/bejjanypos:europe-west1:pos-mysql-1`. |
 | 7. Workload Identity Federation | ✅ Done. Pool `github-pool`, provider `github-provider`, trusting only `charbelbejjani/generatorsPosAPI`. |
 | 8. Service accounts | ✅ Done. `gh-deploy-staging` (usable from branch `develop` only) and `gh-deploy-prod` (branch `main` only), with `run.developer` (project-wide for now), `artifactregistry.writer` on `pos-images`, and `serviceAccountUser` on its own runtime account. Runtime accounts `pos-api-staging-run` / `pos-api-prod-run` read only their own secrets and have `cloudsql.client`. |
-| 9. GitHub environments/secrets (`staging`, `production` with required reviewer; `WIF_SERVICE_ACCOUNT` per environment; `WIF_PROVIDER` repo secret) | ✅ Done (user-confirmed) |
-| WIF check workflow | ✅ Passed for staging: [run](https://github.com/charbelbejjani/generatorsPosAPI/actions/runs/46965876239). The temporary workflow was removed; the staging deploy workflow now exercises the same login. Prod account not yet tested (needs push to `main` + reviewer approval; verify in Phase 5). |
+| 9. GitHub environments/secrets (`staging`, `production`; `WIF_SERVICE_ACCOUNT` per environment; `WIF_PROVIDER` repo secret) | 🟨 On 2026-12-22, the `production` environment and `WIF_SERVICE_ACCOUNT` environment secret and `WIF_PROVIDER` repository secret were confirmed present. There is no required reviewer; the user chose not to require one. Secret values were not verified. |
+| WIF check workflow | ✅ Passed for staging: [run](https://github.com/charbelbejjani/generatorsPosAPI/actions/runs/46965876239). The temporary workflow was removed; the staging deploy workflow now exercises the same login. Prod account not yet tested (verify in Phase 5). |
 | Remaining for Phase 3 | 🟨 Done: the manual SQL from 5f was confirmed present on `pos_staging` (no `ALTER` needed), and the temporary authorized network was removed (staging still works, user-confirmed). Left: optionally confirm Cloud SQL via Cloud SQL Auth Proxy, and later delete `pos_admin`. The Artifact Registry cleanup policy (keep the 10 most recent versions, delete the rest) is active on `pos-images`. |
 
 Notes for resuming:
@@ -371,16 +371,18 @@ Notes for resuming:
 ---
 
 ### Phase 5 — CD: backend → Cloud Run (production)
-**Status:** ⬜ Not started
-**Goal:** Same pipeline, but to prod, with a human approval gate.
+**Status:** 🟨 Workflow prepared locally; not deployed or verified.
+**Goal:** Same pipeline, but to prod; the user chose not to require a reviewer.
 **Prerequisites:** Phase 4 proven stable on staging.
 
+The production workflow runs CI before the `production` environment job and deploys `pos-api-prod` using production secrets and the production runtime account. It uses a separate `api-prod` Artifact Registry package, so staging builds do not consume production's ten-version retention. Its first smoke test requires the service to be made public after creation (see Phase 4). The `production` environment has no required reviewer, by user choice, so pushes to `main` will deploy without manual approval once the workflow is on `main`. Retention can still remove older production rollback images, so confirm the intended SHA is available before rolling back.
+
 **Steps:**
-1. Create a GitHub **Environment** named `production` with required reviewers.
-2. Duplicate the Phase 4 job graph targeting `pos-api-prod` / `pos_prod`, triggered on push to `main`, gated by the `production` environment (workflow `environment: production`).
+1. Use the existing GitHub **Environment** named `production` (no required reviewers by user choice).
+2. Deploy using the workflow targeting `pos-api-prod` / `pos_prod`, triggered on push to `main` and using `environment: production`.
 3. Confirm rollback plan: redeploy a previous image SHA tag via `deploy-cloudrun` if a release is bad.
 
-**Definition of done:** a push to `main` pauses for manual approval, then deploys to `pos-api-prod` only after approval; rollback to a previous SHA tested at least once.
+**Definition of done:** a push to `main` deploys to `pos-api-prod` after CI passes; rollback to a previous SHA tested at least once.
 
 ---
 
