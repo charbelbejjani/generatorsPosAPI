@@ -1,7 +1,7 @@
 # HLD – Build, Containerization, CI/CD & Hosting (GCP)
 
 Scope: backend (`generatorsPosAPI`) + frontend (`generatorsPos`).
-Status: Phases 1, 2 and 4 are complete (CI passes in both repos; the backend deliberate-failure test passed on 2026-12-22; branch protection is deferred as optional; staging deploy and smoke test pass). Phase 3 is complete for staging; `pos_prod` was imported and updated, with production verification still pending. Phase 6 is done for staging: the staging frontend works end to end against the staging API (user-confirmed). Next: verify production data and configuration, then Phase 5 (production deploy) and the prod half of Phase 6.
+Status: Phases 1, 2, 4 and 6 are complete; staging and production both work (user-confirmed). Phase 3 infrastructure and data are in place, with cleanup and verification items remaining. Phase 5 deployed production successfully; rollback remains untested. Next: Phase 7 (domain and DNS) and Phase 8 (monitoring and alerts).
 
 **Legend – who does what**
 - 🧑 **[YOU]** = manual, one-time action in the GCP Console / billing / registrar (things an assistant cannot or should not do on your behalf: paying, owning accounts, clicking consent screens).
@@ -236,8 +236,8 @@ Ordered so that **CI (build pipeline) comes first** — it needs no GCP account 
 | 2 | CI only (build + typecheck, no deploy) for both repos | 🤖 [ME] | 🟨 In progress — both CI workflows pass |
 | 3 | GCP project & infra bootstrap (billing, APIs, Cloud SQL, Secret Manager, WIF) | 🧑 [YOU] + 🤖 [ME] | 🟨 In progress |
 | 4 | CD: backend → Cloud Run staging | 🤖 [ME] | ✅ Done |
-| 5 | CD: backend → Cloud Run production | 🤖 [ME] | 🟨 Workflow prepared locally; deployment pending |
-| 6 | Frontend hosting (Firebase, 2 sites, rewrites) | 🤖 [ME] + 🧑 [YOU] (Blaze plan) | 🟨 Staging ✅ Done; prod pending Phase 5 |
+| 5 | CD: backend → Cloud Run production | 🤖 [ME] | 🟨 First deploy and health check passed; login and rollback unverified |
+| 6 | Frontend hosting (Firebase, 2 sites, rewrites) | 🤖 [ME] + 🧑 [YOU] (Blaze plan) | ✅ Both sites deployed and working (user-confirmed) |
 | 7 | Domain & DNS | 🧑 [YOU] + 🤖 [ME] | ⬜ Not started |
 | 8 | Observability, budget alert, smoke tests | 🤖 [ME] + 🧑 [YOU] (confirm alert email) | ⬜ Not started |
 
@@ -371,11 +371,11 @@ Notes for resuming:
 ---
 
 ### Phase 5 — CD: backend → Cloud Run (production)
-**Status:** 🟨 Workflow prepared locally; not deployed or verified.
+**Status:** 🟨 First deployment passed: [production run](https://github.com/charbelbejjani/generatorsPosAPI/actions/runs/51160393742) deployed `pos-api-prod` and passed `/health` on 2026-12-22. The production database URL and credential were corrected; a read-only diagnostic confirmed a connection to `pos_prod`, and the user confirmed the production app works. Rollback remains untested.
 **Goal:** Same pipeline, but to prod; the user chose not to require a reviewer.
 **Prerequisites:** Phase 4 proven stable on staging.
 
-The production workflow runs CI before the `production` environment job and deploys `pos-api-prod` using production secrets and the production runtime account. It uses a separate `api-prod` Artifact Registry package, so staging builds do not consume production's ten-version retention. Its first smoke test requires the service to be made public after creation (see Phase 4). The `production` environment has no required reviewer, by user choice, so pushes to `main` will deploy without manual approval once the workflow is on `main`. Retention can still remove older production rollback images, so confirm the intended SHA is available before rolling back.
+The production workflow runs CI before the `production` environment job and deploys `pos-api-prod` using production secrets and the production runtime account. It uses a separate `api-prod` Artifact Registry package, so staging builds do not consume production's ten-version retention. The service was made public during its first deploy. The `production` environment has no required reviewer, by user choice, so pushes to `main` deploy without manual approval. Retention can still remove older production rollback images, so confirm the intended SHA is available before rolling back.
 
 **Steps:**
 1. Use the existing GitHub **Environment** named `production` (no required reviewers by user choice).
@@ -387,7 +387,7 @@ The production workflow runs CI before the `production` environment job and depl
 ---
 
 ### Phase 6 — Frontend hosting (Firebase)
-**Status:** 🟨 Staging ✅ Done (user-confirmed: the staging frontend works against `pos-api-staging`). Prod pending Phase 5.
+**Status:** ✅ Staging and production work (user-confirmed). The production frontend deployed successfully on 2026-12-22: [production run](https://github.com/charbelbejjani/generatorsPos/actions/runs/51176821348). The site loads, and Cloud Run logs confirm its API rewrite reaches `pos-api-prod`.
 **Goal:** Serve the React build as static hosting with `/api/**` rewritten to the matching Cloud Run service — single origin, no CORS.
 **Prerequisites:** Phase 4 (staging API) done so rewrites have something to point at; Phase 5 for the prod rewrite target.
 
@@ -396,15 +396,15 @@ The production workflow runs CI before the `production` environment job and depl
 - Hosting sites in `bejjanypos`: `pos-app-staging` (https://pos-app-staging.web.app) and `bejjany-pos-prod` (`pos-app-prod` was taken globally). `.firebaserc` maps targets `staging` and `prod` to them; `firebase.json` rewrites `/api/**` to `pos-api-staging` / `pos-api-prod` (europe-west1), with an SPA fallback.
 - `generatorsPos/src/api/apiClient.ts` uses `??`, so an empty `REACT_APP_API_BASE_URL` gives relative `/api` calls.
 - `generatorsPos/.github/workflows/deploy.yml` (push to `develop`): `tsc`, CRA build, deploy `hosting:staging` with `firebase-tools`, then smoke tests. It authenticates with a **separate** WIF pool/provider for the FE repo, `github-pool-fe` / `github-provider-fe` (trusts only `charbelbejjani/generatorsPos`), and service account `gh-deploy-fe-staging` (roles: `firebasehosting.admin`, `run.viewer`, `serviceusage.serviceUsageConsumer`, `serviceusage.apiKeysViewer`; usable only from branch `develop`). A separate pool was used because the API's staging account is bound by branch only, so sharing the pool would have let the FE repo impersonate it. FE repo secrets: `WIF_PROVIDER`, `WIF_SERVICE_ACCOUNT`.
-- Remaining for prod: a `main`-triggered prod deploy job/workflow, a `gh-deploy-fe-prod` account bound to `main`, and PR preview channels (optional).
+- Production: the `main`-triggered workflow targets `hosting:prod` and uses `gh-deploy-fe-prod`, created with the staging deploy account's equivalent roles and a WIF binding restricted to the frontend repo's `main` branch. It hard-codes the non-secret production service account email to avoid using the staging account's repository secret. PR preview channels are optional.
 
 **Steps:**
 1. 🧑 Link the GCP project to Firebase, upgrade to Blaze plan. ✅
 2. 🤖 Add `firebase.json` with 2 Hosting sites and rewrites of `/api/**` → `pos-api-staging` / `pos-api-prod`. ✅
-3. 🤖 Add `generatorsPos/.github/workflows/deploy.yml`. ✅ for staging; prod pending.
+3. 🤖 Add frontend deploy workflows. ✅ Staging and production deployments passed and both sites work (user-confirmed).
 4. 🤖 (Optional) enable PR preview channels via the same action for visual review before merge.
 
-**Definition of done:** visiting the Firebase-provided staging URL loads the app and its API calls (relative `/api/...`) succeed against `pos-api-staging`.
+**Definition of done:** both Firebase sites load and their API calls (relative `/api/...`) succeed against the corresponding staging or production service.
 
 ---
 
