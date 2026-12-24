@@ -58,6 +58,10 @@ jobs:
           service: ${{ env.SERVICE }}
           region: ${{ env.REGION }}
           image: ${{ env.IMAGE }}:${{ github.sha }}
+          env_vars: |
+            APP_ENV=staging
+          env_vars_update_strategy: merge
+          secrets_update_strategy: merge
           secrets: |
             DATABASE_URL=db-url-staging:latest
             JWT_SECRET=jwt-secret-staging:latest

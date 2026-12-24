@@ -56,12 +56,12 @@ export const mine = async (req: Request, res: Response): Promise<void> => {
 
 export const remove = async (req: Request, res: Response): Promise<void> => {
   try {
-    const clientId = parseInt(req.params.clientId, 10);
-    if (isNaN(clientId)) {
-      res.status(400).json({ error: 'INVALID_PARAM', message: 'clientId must be a number' });
+    const paymentId = Number(req.params.paymentId);
+    if (!Number.isSafeInteger(paymentId) || paymentId <= 0) {
+      res.status(400).json({ error: 'INVALID_PARAM', message: 'paymentId must be a positive integer' });
       return;
     }
-    const ok = await svc.removeCollected(clientId, req.user!.userid);
+    const ok = await svc.removeCollected(paymentId, req.user!.userid);
     if (!ok) {
       res.status(409).json({ error: 'NOT_REMOVABLE', message: 'Payment not found, not yours, or already received by admin' });
       return;
@@ -95,12 +95,16 @@ export const byEmployee = async (req: Request, res: Response): Promise<void> => 
 
 export const receive = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { employeeId, expectedCount } = req.body as { employeeId?: number; expectedCount?: number };
-    if (!Number.isInteger(employeeId) || !Number.isInteger(expectedCount) || (expectedCount as number) < 1) {
-      res.status(400).json({ error: 'MISSING_FIELDS', message: 'employeeId and expectedCount are required' });
+    const { employeeId, payments } = req.body as { employeeId?: number; payments?: { paymentId: number; version: string }[] };
+    if (!Number.isSafeInteger(employeeId) || !employeeId || employeeId < 1 ||
+        !Array.isArray(payments) || payments.length === 0 ||
+        payments.some(payment => !payment || !Number.isSafeInteger(payment.paymentId) || payment.paymentId < 1 ||
+          typeof payment.version !== 'string' || !/^[a-f0-9]{64}$/.test(payment.version)) ||
+        new Set(payments.map(payment => payment.paymentId)).size !== payments.length) {
+      res.status(400).json({ error: 'MISSING_FIELDS', message: 'employeeId and unique payment versions are required' });
       return;
     }
-    const result = await svc.receiveFromEmployee(employeeId as number, expectedCount as number, req.user!.userid);
+    const result = await svc.receiveFromEmployee(employeeId, payments, req.user!.userid);
     res.json({ ...result, message: `${result.updated} payment(s) received` });
   } catch (error) {
     fail(res, error, 'RECEIVE_FAILED', 'Failed to receive payments');
