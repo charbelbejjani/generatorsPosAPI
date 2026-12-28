@@ -112,8 +112,9 @@ export const bulkAction = async (
       data: { pd_print: false, pd_print_userid: null, pd_print_ts: null, pd_serial: null },
     });
   } else {
+    // Collected but not yet received receipts must stay until the money is accounted for.
     result = await prisma.payments_details.updateMany({
-      where: { pd_id: { in: pdIds }, pd_active: true },
+      where: { pd_id: { in: pdIds }, pd_active: true, OR: [{ pd_emp_collected: false }, { pd_paid: true }] },
       data: { pd_active: false },
     });
   }

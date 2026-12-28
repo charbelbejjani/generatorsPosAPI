@@ -158,6 +158,7 @@ model payments_details {
   @@index([pd_client_id], map: "pd_p_id")
   @@index([pd_sch_id], map: "pd_sch_id")
   @@index([pd_sch_id, pd_emp_collected, pd_paid, pd_collected_emp_user_id], map: "idx_pd_emp_collection")
+  @@index([pd_collected_emp_user_id, pd_emp_collected, pd_paid], map: "idx_pd_collector")
 }
 
 /// This model or at least one of its fields has comments in the database, and requires an additional setup for migrations: Read more: https://pris.ly/d/database-comments

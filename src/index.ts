@@ -8,6 +8,8 @@ import routes from './routes';
 const app = express();
 const PORT = process.env.PORT || 4000;
 
+// The receive list carries one ID and version per payment and can exceed the 100kb default.
+app.use('/api/employee-payments/receive', express.json({ limit: '1mb' }));
 app.use(express.json());
 app.use(cors({ origin: process.env.CLIENT_ORIGIN || '*' }));
 
