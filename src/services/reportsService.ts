@@ -175,6 +175,7 @@ export interface AadadRow {
   zoneId: number | null;
   zoneZgId: number | null;
   zoneName: string | null;
+  zoneDesc: string | null;
 }
 
 export const aadadReport = async (): Promise<AadadRow[]> => {
@@ -189,6 +190,7 @@ export const aadadReport = async (): Promise<AadadRow[]> => {
       IF(c.old_addad = 0 OR c.old_addad IS NULL OR c.old_addad = '', NULL, c.old_addad) AS old_addad,
       z.zone_id,
       z.zone_name,
+      z.zone_desc,
       z.zone_zg_id
     FROM clients c
     INNER JOIN amperage ap ON ap.amp_id = c.client_pay_amp_id
@@ -218,6 +220,7 @@ export const aadadReport = async (): Promise<AadadRow[]> => {
       zoneId: r.zone_id != null ? Number(r.zone_id) : null,
       zoneZgId: r.zone_zg_id != null ? Number(r.zone_zg_id) : null,
       zoneName: r.zone_name ?? null,
+      zoneDesc: r.zone_desc ?? null,
     };
   });
 };
