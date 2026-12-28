@@ -21,5 +21,9 @@ CREATE TABLE IF NOT EXISTS sms_batch_items (
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   INDEX sms_batch_items_batch_id (batch_id),
+  INDEX sms_batch_items_fingerprint (fingerprint, created_at),
   CONSTRAINT sms_batch_items_batch_fk FOREIGN KEY (batch_id) REFERENCES sms_batches(id)
 );
+
+-- Only if sms_batch_items was created before the fingerprint index was added:
+-- CREATE INDEX sms_batch_items_fingerprint ON sms_batch_items (fingerprint, created_at);

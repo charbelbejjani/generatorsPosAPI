@@ -87,6 +87,22 @@ legacy URL-based SMS logs containing credentials into the new history.
 
 A response without the legacy case-sensitive `Response` substring is counted as
 failed and the batch continues. A successful HTTP response containing it marks
-the application's success criterion, not confirmed delivery; a non-success HTTP response containing it, an unreadable
-response, or a network error remains unknown and stops the batch. Simulated
-messages are counted separately from real sends.
+the application's success criterion, not confirmed delivery. A 5xx or 408
+response, a non-success HTTP response containing it, an unreadable response, or
+a network error remains unknown and stops the batch. Simulated messages are
+counted separately from real sends.
+
+The same message is not sent to the same client again within 24 hours if it was
+accepted, is unknown or is still being processed; such recipients are recorded
+as `skipped`. After an interrupted batch, its unsent messages are held for the
+same period. Custom messages are limited to 500 characters.
+
+The screen sends through the Cloud Run URL (`REACT_APP_SMS_API_URL` in the
+frontend deploy workflows) because Firebase Hosting times out after 60 seconds.
+The API deploy workflows raise the Cloud Run timeout to 3600 seconds. If
+`CLIENT_ORIGIN` is set on the service, it must match the frontend's address.
+
+## Database scripts
+
+Run `scripts/employee-collection-index.sql` once on each database with an
+administrative user.

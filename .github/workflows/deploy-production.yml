@@ -70,6 +70,7 @@ jobs:
             --add-cloudsql-instances=bejjanypos:europe-west1:pos-mysql-1
             --min-instances=0
             --max-instances=2
+            --timeout=3600
 
       - name: Smoke test
         run: |

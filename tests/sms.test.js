@@ -18,7 +18,7 @@ const harness = (rows, env = 'staging') => {
     SMS_TEMPLATE_REMINDER: 'Reminder {name}', SMS_PROVIDER_URL: 'https://example.invalid/send',
     SMS_PROVIDER_USER: 'test', SMS_PROVIDER_PASSWORD: 'test', SMS_PROVIDER_SENDER: 'test',
   });
-  let batch;
+  let batches = new Map();
   const items = [];
   const writes = [];
   const queries = [];
@@ -27,36 +27,48 @@ const harness = (rows, env = 'staging') => {
     const values = Array.isArray(statement) ? args : statement.values;
     writes.push({ sql, values });
     if (sql.includes('INSERT INTO sms_batches')) {
-      if (batch) throw new Error('Duplicate batch');
-      batch = { id: values[0], user_id: values[1], is_mock: Number(values[5]), expected_count: values[6], status: 'processing' };
+      if (batches.has(values[0])) throw new Error('Duplicate batch');
+      batches.set(values[0], { id: values[0], user_id: values[1], is_mock: Number(values[5]),
+        expected_count: values[6], status: 'processing' });
     } else if (sql.includes('INSERT INTO sms_batch_items')) {
-      for (let i = 0; i < values.length; i += 5) {
-        items.push({ id: values[i], batch_id: values[i + 1], payment_id: values[i + 2], status: 'pending' });
+      for (let i = 0; i < values.length; i += 6) {
+        items.push({ id: values[i], batch_id: values[i + 1], payment_id: values[i + 2],
+          fingerprint: values[i + 4], status: values[i + 5] });
       }
     } else if (sql.includes('UPDATE sms_batch_items')) {
       if (sql.includes("'dispatching'")) items.find(item => item.id === values[0]).status = 'dispatching';
       else if (sql.includes("'skipped'")) items.find(item => item.id === values[0]).status = 'skipped';
       else items.find(item => item.id === values[1]).status = values[0];
     } else if (sql.includes('UPDATE sms_batches')) {
-      batch.status = values[0];
+      batches.get(values[1]).status = values[0];
     }
     return 1;
   };
   prisma.tblschedule.findFirst = async () => ({ sch_id: 1 });
   prisma.$executeRaw = execute;
-  prisma.$transaction = async callback => callback({ $executeRaw: execute });
+  prisma.$transaction = async callback => callback({ $executeRaw: execute, $queryRaw: prisma.$queryRaw });
   prisma.$queryRaw = async (statement, ...args) => {
     const sql = Array.isArray(statement) ? statement.join('?') : statement.sql;
     const values = Array.isArray(statement) ? args : statement.values;
     queries.push(sql);
+    if (sql.includes('FROM pages')) return [{ pageid: 11 }];
+    if (sql.includes('SELECT i.fingerprint')) {
+      return items.filter(item => values.includes(item.fingerprint) &&
+        (['accepted', 'unknown', 'dispatching'].includes(item.status) ||
+          (item.status === 'pending' && batches.get(item.batch_id).status === 'processing')));
+    }
     if (sql.includes('FROM payments_details pd') || sql.includes('FROM clients c')) {
       const filter = sql.includes('AND pd.pd_client_id = ?') || sql.includes('AND c.client_id = ?');
       return filter ? rows.filter(r => r.client_id === values[values.length - 1]) : rows;
     }
-    if (sql.includes('SELECT id, status')) return batch && batch.id === values[0] && batch.user_id === values[1] ? [batch] : [];
+    if (sql.includes('SELECT id, status')) {
+      const batch = batches.get(values[0]);
+      return batch && batch.user_id === values[1] ? [batch] : [];
+    }
     if (sql.includes('GROUP BY status')) {
-      return [...new Set(items.map(item => item.status))].map(status => ({
-        status, count: BigInt(items.filter(item => item.status === status).length),
+      const own = items.filter(item => item.batch_id === values[0]);
+      return [...new Set(own.map(item => item.status))].map(status => ({
+        status, count: BigInt(own.filter(item => item.status === status).length),
       }));
     }
     throw new Error(`Unexpected query: ${sql}`);
@@ -105,6 +117,7 @@ test('custom messages use active clients without schedule or persisted text', as
     assert.equal(h.items[0].payment_id, null);
     assert.ok(h.writes.every(write => !JSON.stringify(write).includes(message)));
     await assert.rejects(sms.preview(null, 'custom', '   '), { code: 'INVALID_MESSAGE' });
+    await assert.rejects(sms.preview(null, 'custom', 'a'.repeat(501)), { code: 'INVALID_MESSAGE' });
   } finally { h.restore(); }
 });
 
@@ -192,6 +205,48 @@ test('an interrupted write leaves the dispatched item unresolved instead of retr
     assert.equal(result.status, 'processing');
     assert.equal(calls, 1);
     assert.deepEqual(result.items, [{ status: 'dispatching', count: 1 }, { status: 'pending', count: 1 }]);
+  } finally { h.restore(); }
+});
+
+test('a gateway error without the marker stops as unknown', async () => {
+  const h = harness([row(1), row(2)], 'production');
+  global.fetch = async () => ({ ok: false, status: 503, text: async () => 'Service Unavailable' });
+  try {
+    const preview = await sms.preview(1, 'reminder');
+    const result = await sms.send('batch', 1, 1, 'reminder', preview.fingerprint, [1, 2]);
+    assert.equal(result.status, 'stopped');
+    assert.deepEqual(result.items, [{ status: 'unknown', count: 1 }, { status: 'pending', count: 1 }]);
+  } finally { h.restore(); }
+});
+
+test('a message already sent is skipped by a new batch', async () => {
+  const h = harness([row(1), row(2)], 'production');
+  let calls = 0;
+  global.fetch = async () => {
+    calls++;
+    return { ok: true, status: 200, text: async () => calls === 2 ? 'rejected' : 'Response accepted' };
+  };
+  try {
+    const preview = await sms.preview(1, 'reminder');
+    await sms.send('first', 1, 1, 'reminder', preview.fingerprint, [1, 2]);
+    const result = await sms.send('second', 1, 1, 'reminder', preview.fingerprint, [1, 2]);
+    assert.equal(calls, 3);
+    assert.deepEqual(result.items, [{ status: 'skipped', count: 1 }, { status: 'accepted', count: 1 }]);
+  } finally { h.restore(); }
+});
+
+test('a client who becomes ineligible mid-batch does not abandon the batch', async () => {
+  const rows = [row(1), row(2), row(3)];
+  const h = harness(rows, 'production');
+  global.fetch = async () => {
+    if (rows.length === 3) rows.push({ ...row(2), payment_id: 999 });
+    return { ok: true, status: 200, text: async () => 'Response accepted' };
+  };
+  try {
+    const preview = await sms.preview(1, 'reminder');
+    const result = await sms.send('batch', 1, 1, 'reminder', preview.fingerprint, [1, 2, 3]);
+    assert.equal(result.status, 'completed');
+    assert.deepEqual(result.items, [{ status: 'accepted', count: 2 }, { status: 'skipped', count: 1 }]);
   } finally { h.restore(); }
 });
 

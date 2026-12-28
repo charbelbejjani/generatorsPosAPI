@@ -108,6 +108,8 @@ export const saveCollected = async (
       WHERE pd_client_id IN (${Prisma.join(ids)})
         AND pd_sch_id = ${schedule.id}
         AND pd_paid = 0 AND pd_print = 1 AND pd_active = 1 AND pd_emp_collected = 0
+        AND pd_amt IS NOT NULL
+        AND (${currency} <> ${CURRENCY_USD} OR pd_dollar_rate > 0)
     `);
     if (updated !== ids.length) {
       throw new CollectionError('MISMATCH', 'Some payments are no longer available; reload and retry');

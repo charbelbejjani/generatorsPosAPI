@@ -49,8 +49,9 @@ const template = (type: Exclude<SmsType, 'custom'>): string => {
 };
 
 const customMessage = (message?: string): string => {
-  if (typeof message !== 'string' || !message.trim() || message.length > 2000) {
-    throw new SmsError(400, 'INVALID_MESSAGE', 'Enter a custom message of up to 2000 characters');
+  // The message is hex encoded into the provider URL, so long texts can exceed URL limits.
+  if (typeof message !== 'string' || !message.trim() || message.length > 500) {
+    throw new SmsError(400, 'INVALID_MESSAGE', 'Enter a custom message of up to 500 characters');
   }
   return message;
 };
@@ -77,7 +78,7 @@ export const getSchedules = async () => prisma.tblschedule.findMany({
 });
 
 const phoneFilter = (column: Prisma.Sql) => Prisma.sql`
-  ${column} IS NOT NULL AND ${column} <> '' AND ${column} NOT LIKE '%9615%'
+  ${column} IS NOT NULL AND ${column} <> ''
   AND (${column} LIKE '9613%' OR ${column} LIKE '96170%' OR ${column} LIKE '96171%'
     OR ${column} LIKE '96176%' OR ${column} LIKE '96178%' OR ${column} LIKE '96179%'
     OR ${column} LIKE '96181%' OR ${column} LIKE '96103%')
@@ -184,9 +185,13 @@ const sendOne = async (mobile: string, message: string): Promise<Result> => {
   try {
     const response = await fetch(config.url, { signal: controller.signal, redirect: 'error' });
     const body = await response.text();
+    // A gateway error or timeout does not prove the message was not sent.
+    if (response.status >= 500 || response.status === 408) return 'unknown';
     if (!body.includes('Response')) return 'failed';
     return response.ok ? 'accepted' : 'unknown';
-  } catch {
+  } catch (error) {
+    // Log the name only: the error message can contain the URL with credentials.
+    console.error('SMS provider request failed', error instanceof Error ? error.name : 'UnknownError');
     return 'unknown';
   } finally {
     clearTimeout(timeout);
@@ -214,20 +219,33 @@ export const send = async (
   const items = selected.map(recipient => ({
     id: randomUUID(), recipient, fingerprint: fingerprint(type, [recipient], message),
   }));
+  let toSend = items;
   try {
     await prisma.$transaction(async tx => {
+      // Locks the SMS page row so two requests cannot both pass the repeat check.
+      await tx.$queryRaw`SELECT pageid FROM pages WHERE pageid = 11 FOR UPDATE`;
+      const sent = await tx.$queryRaw<{ fingerprint: string }[]>(Prisma.sql`
+        SELECT i.fingerprint FROM sms_batch_items i JOIN sms_batches b ON b.id = i.batch_id
+        WHERE i.fingerprint IN (${Prisma.join(items.map(item => item.fingerprint))})
+          AND i.created_at > NOW() - INTERVAL 24 HOUR
+          AND (i.status IN ('accepted', 'unknown', 'dispatching')
+            OR (i.status = 'pending' AND b.status = 'processing'))
+      `);
+      const blocked = new Set(sent.map(row => row.fingerprint));
+      toSend = items.filter(item => !blocked.has(item.fingerprint));
       await tx.$executeRaw`
         INSERT INTO sms_batches (id, user_id, schedule_id, sms_type, is_test, is_mock, expected_count, status)
         VALUES (${id}, ${userId}, ${scheduleId ?? 0}, ${type}, ${false}, ${!isProduction()}, ${items.length}, 'processing')
       `;
       const values = items.map(item => Prisma.sql`(
-        ${item.id}, ${id}, ${item.recipient.paymentId}, ${mask(item.recipient.mobile)}, ${item.fingerprint}, 'pending'
+        ${item.id}, ${id}, ${item.recipient.paymentId}, ${mask(item.recipient.mobile)}, ${item.fingerprint},
+        ${blocked.has(item.fingerprint) ? 'skipped' : 'pending'}
       )`);
       await tx.$executeRaw(Prisma.sql`
         INSERT INTO sms_batch_items (id, batch_id, payment_id, destination_masked, fingerprint, status)
         VALUES ${Prisma.join(values)}
       `);
-    });
+    }, { timeout: 30000 });
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError &&
         (error.code === 'P2002' || (error.code === 'P2010' && String(error.meta?.code) === '1062'))) {
@@ -236,9 +254,17 @@ export const send = async (
     throw error;
   }
   let stopped = false;
-  for (const item of items) {
-    const current = await getRecipients(scheduleId, type, item.recipient.clientId);
-    if (!current[0] || fingerprint(type, current, message) !== item.fingerprint) {
+  for (const item of toSend) {
+    let current: Recipient[] = [];
+    try {
+      current = await getRecipients(scheduleId, type, item.recipient.clientId);
+      if (current[0] && fingerprint(type, current, message) !== item.fingerprint) current = [];
+    } catch (error) {
+      // A client or schedule that became invalid must not abandon the rest of the batch.
+      if (!(error instanceof SmsError)) throw error;
+      current = [];
+    }
+    if (!current[0]) {
       await prisma.$executeRaw`UPDATE sms_batch_items SET status = 'skipped' WHERE id = ${item.id}`;
       continue;
     }
