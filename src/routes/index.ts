@@ -21,6 +21,7 @@ import reportsRouter from './reports';
 import userRightsRouter from './userRights';
 import receiveReceiptsRouter from './receiveReceipts';
 import employeePaymentsRouter from './employeePayments';
+import smsRouter from './sms';
 
 const router = Router();
 
@@ -45,5 +46,6 @@ router.use('/reports', reportsRouter);
 router.use('/user-rights', userRightsRouter);
 router.use('/receive-receipts', receiveReceiptsRouter);
 router.use('/employee-payments', employeePaymentsRouter);
+router.use('/sms', smsRouter);
 
 export default router;
