@@ -44,7 +44,7 @@ const mapToReading = (c: {
 export const getByZone = async (zoneId: number): Promise<ClientReading[]> => {
   const rows = await prisma.clients.findMany({
     where: { client_zone_id: zoneId, client_active: true },
-    orderBy: { client_order_num: 'asc' },
+    orderBy: [{ client_order_num: 'asc' }, { client_id: 'asc' }],
     select: {
       client_id: true,
       client_first_name: true,
@@ -114,7 +114,7 @@ export interface ZoneDataResult {
 export const getZoneData = async (zoneId: number, updateData: number): Promise<ZoneDataResult> => {
   const rows = await prisma.clients.findMany({
     where: { client_zone_id: zoneId, client_active: true, client_aadad: true },
-    orderBy: { client_order_num: 'asc' },
+    orderBy: [{ client_order_num: 'asc' }, { client_id: 'asc' }],
     select: {
       client_id: true,
       client_first_name: true,

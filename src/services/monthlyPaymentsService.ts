@@ -17,12 +17,8 @@ export const generate = async (
   });
   if (!schedule) throw new Error('SCHEDULE_NOT_FOUND');
 
-  // Check if payments have already been generated for this schedule
-  const existingCount = await prisma.payments_details.count({
-    where: { pd_sch_id: schId, pd_active: true },
-  });
-  if (existingCount > 0) throw new Error('ALREADY_GENERATED');
-
+  // Generation can be re-run for the same schedule to import missing receipts
+  // (e.g. after a receipt was deleted).
   // Execute the INSERT-SELECT. Two branches: with or without isAadad filter.
   // Matches PHP monthly_payments.php INSERT logic exactly.
   // Clients already having an active payment for this schedule are skipped via NOT IN.

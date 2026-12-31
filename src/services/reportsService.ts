@@ -61,7 +61,7 @@ export const monthlyScheduleReport = async (
     WHERE p.pd_active = 1
       AND p.pd_sch_id = ${schId}
       ${zoneFilter}
-    ORDER BY zg.zg_desc, z.zone_order, p.pd_client_order_num
+    ORDER BY zg.zg_desc, z.zone_order, z.zone_id, p.pd_client_order_num, p.pd_client_id, p.pd_id
   `);
 
   const mapped: MonthlyScheduleRow[] = rows.map(r => ({
@@ -145,7 +145,7 @@ export const collectionReport = async (
       AND p.pd_paid = ${type}
     GROUP BY p.pd_client_id
     HAVING SUM(p.pd_amt) > 0
-    ORDER BY zg.zg_desc, z.zone_order, p.pd_client_order_num
+    ORDER BY zg.zg_desc, z.zone_order, z.zone_id, p.pd_client_order_num, p.pd_client_id
   `);
 
   const mapped: CollectionRow[] = rows.map(r => ({
@@ -197,7 +197,7 @@ export const aadadReport = async (): Promise<AadadRow[]> => {
     INNER JOIN zones z ON z.zone_id = c.client_zone_id
     INNER JOIN zones_groups zg ON zg.zg_id = z.zone_zg_id
     WHERE c.client_active = 1
-    ORDER BY zg.zg_desc, z.zone_order, c.client_order_num
+    ORDER BY zg.zg_desc, z.zone_order, z.zone_id, c.client_order_num, c.client_id
   `);
 
   return rows.map(r => {

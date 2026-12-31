@@ -38,6 +38,7 @@ const BASE_SELECT = Prisma.sql`
   FROM client_schedule_aadad csa
   JOIN clients c ON c.client_id = csa.csa_client_id
   LEFT JOIN zones z ON z.zone_id = c.client_zone_id
+  LEFT JOIN zones_groups zg ON zg.zg_id = z.zone_zg_id
 `;
 
 const mapRow = (r: RawRow): EntryRow => ({
@@ -77,7 +78,7 @@ export const getEntries = async (
     WHERE csa.csa_sch_id = ${schedule.id}
       ${zoneId !== null ? Prisma.sql`AND c.client_zone_id = ${zoneId}` : Prisma.empty}
       ${onlyNotApproved ? Prisma.sql`AND csa.csa_approved = 0` : Prisma.empty}
-    ORDER BY z.zone_name, c.client_order_num, csa.csa_client_id
+    ORDER BY zg.zg_desc, z.zone_order, z.zone_id, c.client_order_num, csa.csa_client_id
   `);
   return rows.map(mapRow);
 };
@@ -115,7 +116,7 @@ export const getReview = async (minDiff: number, zoneGroupId?: number): Promise<
     ${BASE_SELECT}
     WHERE csa.csa_sch_id = ${schedule.id}
       ${zoneGroupFilter}
-    ORDER BY z.zone_name, c.client_order_num, csa.csa_client_id
+    ORDER BY zg.zg_desc, z.zone_order, z.zone_id, c.client_order_num, csa.csa_client_id
   `);
   return rows.map((r) => {
     const base = mapRow(r);

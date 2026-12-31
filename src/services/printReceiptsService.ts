@@ -74,10 +74,12 @@ export const getUnprinted = async (zoneGroupId?: number): Promise<UnprintedRecei
         AND pd.pd_amt <> 0
         AND pd.pd_client_zone_id IN (SELECT zone_id FROM zones WHERE zone_zg_id = ${zoneGroupId})
       ORDER BY
-        zg.zg_name,
-        SUBSTR(z.zone_name, 1, 1),
-        CONVERT(SUBSTR(z.zone_name, 2, LENGTH(z.zone_name) - 1), UNSIGNED INTEGER),
-        pd.pd_client_order_num
+        zg.zg_desc,
+        z.zone_order,
+        z.zone_id,
+        pd.pd_client_order_num,
+        pd.pd_client_id,
+        pd.pd_id
     `);
   }
 
@@ -110,10 +112,12 @@ export const getUnprinted = async (zoneGroupId?: number): Promise<UnprintedRecei
       AND pd.pd_print = 0
       AND pd.pd_amt <> 0
     ORDER BY
-      zg.zg_name,
-      SUBSTR(z.zone_name, 1, 1),
-      CONVERT(SUBSTR(z.zone_name, 2, LENGTH(z.zone_name) - 1), UNSIGNED INTEGER),
-      pd.pd_client_order_num
+      zg.zg_desc,
+      z.zone_order,
+      z.zone_id,
+      pd.pd_client_order_num,
+      pd.pd_client_id,
+      pd.pd_id
   `);
 };
 
