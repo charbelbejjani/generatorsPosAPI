@@ -45,10 +45,12 @@ export const getBySchedule = async (
         AND pd.pd_sch_id = ${schId}
         AND pd.pd_client_zone_id IN (SELECT zone_id FROM zones WHERE zone_zg_id = ${zoneGroupId})
       ORDER BY
-        zg.zg_name,
-        SUBSTR(z.zone_name, 1, 1),
-        CONVERT(SUBSTR(z.zone_name, 2, LENGTH(z.zone_name) - 1), UNSIGNED INTEGER),
-        pd.pd_client_order_num
+        zg.zg_desc,
+        z.zone_order,
+        z.zone_id,
+        pd.pd_client_order_num,
+        pd.pd_client_id,
+        pd.pd_id
     `);
   }
 
@@ -77,10 +79,12 @@ export const getBySchedule = async (
     WHERE pd.pd_active = 1
       AND pd.pd_sch_id = ${schId}
     ORDER BY
-      zg.zg_name,
-      SUBSTR(z.zone_name, 1, 1),
-      CONVERT(SUBSTR(z.zone_name, 2, LENGTH(z.zone_name) - 1), UNSIGNED INTEGER),
-      pd.pd_client_order_num
+      zg.zg_desc,
+      z.zone_order,
+      z.zone_id,
+      pd.pd_client_order_num,
+      pd.pd_client_id,
+      pd.pd_id
   `);
 };
 
